@@ -1,0 +1,55 @@
+# ============================================================
+# 40D 配置（纯文本：键 = 值）
+#   · 改错了只会影响对应的那一行，不会导致整个配置失效
+#   · 本文件缺失或被删掉也没关系，脚本内置同样的默认值
+#   · # 开头是注释
+# ============================================================
+
+# ---- 时间阈值 ----
+EventGap = 0.5
+StatePad = 0.2
+MinShiftMs = 30
+# 必需阶段（摘档/调速/进档）的异常短阈值：低于此值判为数据错误
+MinPhaseMs = 20
+
+# ---- 状态值映射（M=2轴, S=4轴）----
+StateMap.0 = 不动作
+StateMap.2 = 2轴进档
+StateMap.3 = 2轴摘档
+StateMap.4 = 2轴进档失败
+StateMap.5 = 2轴调速
+StateMap.6 = 2轴摘档失败
+StateMap.7 = 2轴卸扭
+StateMap.10 = 4轴调速
+StateMap.11 = 4轴进档
+StateMap.12 = 4轴进档失败
+StateMap.19 = 4轴(19未用)
+StateMap.20 = 4轴卸扭
+StateMap.21 = 4轴摘档
+
+# ---- 轴归属 ----
+Axis2 = 2,3,4,5,6,7
+Axis4 = 10,11,12,19,20,21
+FailSet = 4,6,12
+
+# ---- 档位表：档序号 = "4轴位置,2轴位置"（0=中 1=高 2=低）----
+# 实测确认（MDA 光标读数）：
+#   空档 2轴中15.4 / 4轴高33.4
+#   1档 2轴低1.6  / 4轴高33.4
+#   2档 2轴高30.1 / 4轴高33.4
+#   3档 2轴低2.5  / 4轴低4.0
+#   4档 2轴高30.4 / 4轴低3.6
+GearTable.0 = 1,0
+GearTable.1 = 1,2
+GearTable.2 = 1,1
+GearTable.3 = 2,2
+GearTable.4 = 2,1
+
+# ---- 列名关键字 ----
+ColTime = time
+ColState = GearShiftState
+ColStateR = _CV
+ColSchedM = Mtr1ScheduledGear
+ColSchedR = Mtr2ScheduledGear
+ColCurM = CurrentGear_[0]
+ColCurR = CurrentGear_[1]
