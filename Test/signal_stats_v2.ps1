@@ -547,6 +547,9 @@ public static class Parse2 {
         return int.MinValue;
     }
 
+    // 稳定档位：倒档(-1)、空档(0)、1档、2档；其余（9/10/-2 等）都是中间态
+    static bool Stable(int g) { return g == -1 || g == 0 || g == 1 || g == 2; }
+
     static void AddDur(Ev2 ev, int step, double dur) {
         if (ev == null || step < 3 || step > 7 || dur <= 0) return;
         if (!ev.StepDur.ContainsKey(step)) ev.StepDur[step] = 0.0;
@@ -591,8 +594,8 @@ public static class Parse2 {
                 int step = (cStep >= 0 && tok.Length > cStep) ? Key(tok[cStep]) : int.MinValue;
                 int gear = (cCur  >= 0 && tok.Length > cCur)  ? Key(tok[cCur])  : int.MinValue;
 
-                if (gear != int.MinValue) { lastGear = gear; nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; }
-                if (tgt != int.MinValue)  { lastTgt = tgt;   nTgt++;  if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; }
+                if (gear != int.MinValue) { nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; if (Stable(gear)) lastGear = gear; }
+                if (tgt != int.MinValue)  { nTgt++;  if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; if (Stable(tgt)) lastTgt = tgt; }
                 if (step != int.MinValue) { curStep = step;  nStep++; }
 
                 if (curStep == int.MinValue) { lastTs = ts; continue; }
@@ -663,9 +666,9 @@ function Read-Config {
 
 # 信号定义（用于输出「信号定义」sheet）
 $SignalDef = @(
-    @('目标档', 'TS1_TC1_shiftgeartarget', '-1 倒档 / 0 空档 / 1 一档 / 2 二档（旧 DBC 的 120/119/98 不适用）'),
-    @('换挡步骤', 'TS5_TCU_Shift_exp_step', '-1 无效 / 0 空闲 / 1 准备 / 2 请求 / 3 降扭 / 4 摘档 / 5 调速 / 6 进档 / 7 升扭'),
-    @('当前档', 'TS6_TCU_motor_current_gear', '0 空档 / 1 一档 / 2 二档 / 9 Gear11 过渡 / 10 Gear22 过渡（9、10 不算到位）')
+    @('目标档', 'TS1_TC1_shiftgeartarget', '-1 倒档 / 0 空档 / 1 一档 / 2 二档'),
+    @('换挡步骤', 'TS5_TCU_Shift_exp_step', '仅统计 3 降扭 / 4 摘档 / 5 调速 / 6 进档 / 7 升扭；0/1/2/-1 不计'),
+    @('当前档', 'TS6_TCU_motor_current_gear', '仅认稳定档：-1 倒档 / 0 空档 / 1 一档 / 2 二档；其余(9 Gear11、10 Gear22、-2 等)为中间态，忽略')
 )
 
 $StepName = @{ -1 = '无效'; 0 = '空闲'; 1 = '准备'; 2 = '请求'; 3 = '降扭'; 4 = '摘档'; 5 = '调速'; 6 = '进档'; 7 = '升扭' }
@@ -780,10 +783,31 @@ foreach ($fp in $files) {
 }
 
 # ============================================================================
-#  写 xlsx（3 个 sheet：换挡事件 / 信号定义 / 文件清单）
+#  统计：按档位切换分组，汇总 5 段的 次数/平均/最大/最小
+# ============================================================================
+$StatNames = @(3,4,5,6,7)
+$stat = @{}
+$allDur = @{}
+foreach ($vn in $StatNames) { $allDur[$vn] = New-Object System.Collections.ArrayList }
+foreach ($e in $allEvents) {
+    $key = (Get-GearName2 $e.FromG) + '→' + (Get-GearName2 $e.ToG)
+    if (-not $stat.ContainsKey($key)) {
+        $m = @{}
+        foreach ($vn in $StatNames) { $m[$vn] = New-Object System.Collections.ArrayList }
+        $stat[$key] = $m
+    }
+    foreach ($vn in $StatNames) {
+        $dv = 0.0
+        if ($null -ne $e.StepDur -and $e.StepDur.ContainsKey($vn)) { $dv = [double]$e.StepDur[$vn] * 1000.0 }
+        if ($dv -gt 0) { [void]$stat[$key][$vn].Add($dv); [void]$allDur[$vn].Add($dv) }
+    }
+}
+
+# ============================================================================
+#  写 xlsx（4 个 sheet：换挡事件 / 分段统计 / 信号定义 / 文件清单）
 # ============================================================================
 Enter-Phase 'WRITE'
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '信号定义', '文件清单')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '分段统计', '信号定义', '文件清单')
 $sheetNo = 1
 
 $sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(8,14,13,13,10,14,26,10,10,10,10,10)
@@ -812,13 +836,39 @@ foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
 }
 Close-SheetXml -Sheet $sh1
 
+$shS = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(18,8,11,11,11,11,11,11,11,11,11,11)
+Add-SheetRow -Sheet $shS -Bold $true -Values @('档位切换','次数','降扭平均','降扭最大','摘档平均','摘档最大','调速平均','调速最大','进档平均','进档最大','升扭平均','升扭最大')
+$sheetNo++
+foreach ($k in ($stat.Keys | Sort-Object)) {
+    $vals = New-Object System.Collections.ArrayList
+    [void]$vals.Add($k)
+    $cnt = 0
+    foreach ($vn in $StatNames) { if ($stat[$k][$vn].Count -gt 0) { $cnt = [math]::Max($cnt, 1) } }
+    $nEv = 0
+    foreach ($e2 in $allEvents) { if (((Get-GearName2 $e2.FromG) + '→' + (Get-GearName2 $e2.ToG)) -eq $k) { $nEv++ } }
+    [void]$vals.Add([int]$nEv)
+    foreach ($vn in @(3,4,5,6,7)) {
+        $arr = $stat[$k][$vn]
+        if ($arr.Count -eq 0) { [void]$vals.Add(''); [void]$vals.Add('') }
+        else {
+            $avg = ($arr | Measure-Object -Average).Average
+            $mx = ($arr | Measure-Object -Maximum).Maximum
+            [void]$vals.Add([double][math]::Round($avg,1)); [void]$vals.Add([double][math]::Round($mx,1))
+        }
+    }
+    Add-SheetRow -Sheet $shS -Bold $false -Values $vals.ToArray()
+}
+Close-SheetXml -Sheet $shS
+
 $sh2 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(12,34,90)
 Add-SheetRow -Sheet $sh2 -Bold $true -Values @('用途','信号','取值定义')
 $sheetNo++
 foreach ($d in $SignalDef) { Add-SheetRow -Sheet $sh2 -Bold $false -Values @($d[0], $d[1], $d[2]) }
-Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件起点', 'TS1_TC1_shiftgeartarget', '目标档发生变化的那一刻')
-Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件终点', 'TS6_TCU_motor_current_gear', '当前档到达目标档（9/10 过渡位不算到位）')
-Add-SheetRow -Sheet $sh2 -Bold $false -Values @('阶段耗时', 'TS5_TCU_Shift_exp_step', '3 降扭 / 4 摘档 / 5 调速 / 6 进档 / 7 升扭 各自累计时长')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件起点', 'TS5_TCU_Shift_exp_step', '步骤进入 3（降扭）的那一刻')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件终点', 'TS5_TCU_Shift_exp_step', '步骤离开 7（升扭）或回到 0 的那一刻')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('阶段耗时', 'TS5_TCU_Shift_exp_step', '3/4/5/6/7 各自累计时长')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('档位切换', '以上两个信号', '取事件开始时的最近稳定当前档 → 最近稳定目标档；事件结束后当前档更新为目标档')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('中间态', 'TS6_TCU_motor_current_gear', '9 Gear11 / 10 Gear22 / -2 等一律忽略，不参与档位更新')
 Close-SheetXml -Sheet $sh2
 
 $sh3 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(24,12,13,13,10)
