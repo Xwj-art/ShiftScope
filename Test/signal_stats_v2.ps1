@@ -1,0 +1,855 @@
+﻿# ============================================================================
+#  ShiftScope V2（35D T1 架构变种）—— 最简换挡事件提取
+#
+#  信号（CAN1::EP35D4_KL_V2）：
+#    目标档   TS1_TC1_shiftgeartarget    -1/0/1/2
+#    换挡步骤 TS5_TCU_Shift_exp_step     -1/0/1/2/3/4/5/6/7
+#    当前档   TS6_TCU_motor_current_gear 0/1/2/9/10 等
+#
+#  事件判定：
+#    T0 = 目标档发生变化
+#    T1 = 当前档到达目标档（1档/2档/0空档；9=Gear11、10=Gear22 不算到位）
+#    阶段耗时 = Shift_exp_step 处于 3/4/5/6/7 的累计时间
+#
+#  用法：
+#    run.bat                     处理本目录全部 csv / ascii / txt
+#    run.bat -InFile "D:\a.csv"  只处理一个文件
+#    run.bat -NoTranscribe       输入已是明文
+# ============================================================================
+param(
+    [string]$InFile = '',
+    [string]$OutFile = '',
+    [string]$LogFile = '',
+    [string]$ConfigFile = '',
+    [switch]$NoTranscribe,
+    [switch]$KeepTemp,
+    [switch]$NoProgress
+)
+
+$script:Ver = '2026-12-11.v2'
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936) } catch { }
+$utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
+$utf8Bom = New-Object System.Text.UTF8Encoding -ArgumentList $true
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+$script:LogPath = ''
+$script:Phase = 'INIT'
+$tempFiles = New-Object System.Collections.ArrayList
+
+function Split-CsvLine {
+    param([string]$Line, [char]$Delim)
+    if ($script:CsvOk) { return ,([CsvUtil]::Split($Line, $Delim)) }
+    if ($Line.IndexOf('"') -lt 0) { return ,($Line.Split($Delim)) }
+    $out = New-Object System.Collections.ArrayList
+    $sb = New-Object System.Text.StringBuilder
+    $inQ = $false
+    for ($i = 0; $i -lt $Line.Length; $i++) {
+        $ch = $Line[$i]
+        if ($inQ) {
+            if ($ch -eq '"') {
+                if ($i + 1 -lt $Line.Length -and $Line[$i + 1] -eq '"') { [void]$sb.Append('"'); $i++ }
+                else { $inQ = $false }
+            } else { [void]$sb.Append($ch) }
+        } else {
+            if ($ch -eq '"') { $inQ = $true }
+            elseif ($ch -eq $Delim) { [void]$out.Add($sb.ToString()); [void]$sb.Clear() }
+            else { [void]$sb.Append($ch) }
+        }
+    }
+    [void]$out.Add($sb.ToString())
+    return ,$out.ToArray()
+}
+
+# 分隔符探测：取 , \t ; | 中出现最多的（引号内的不算）
+function Detect-Delim {
+    param([string]$Line)
+    $c = @{ ',' = 0; "`t" = 0; ';' = 0; '|' = 0 }
+    $inQ = $false
+    for ($i = 0; $i -lt $Line.Length; $i++) {
+        $ch = $Line[$i]
+        if ($ch -eq '"') { $inQ = -not $inQ; continue }
+        if ($inQ) { continue }
+        $k = [string]$ch
+        if ($c.ContainsKey($k)) { $c[$k]++ }
+    }
+    $best = ','; $bestN = -1
+    foreach ($k in @("`t", ';', '|', ',')) {
+        if ($c[$k] -gt $bestN) { $bestN = $c[$k]; $best = $k }
+    }
+    if ($bestN -le 0) { return ',' }
+    return [char]$best
+}
+
+
+
+# ============================ 日志 ============================
+function Write-Log {
+    param([string]$Msg, [string]$Level = 'INFO')
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
+    $line = '[' + $ts + '] [' + $Level.PadRight(5) + '] [' + $script:Phase.PadRight(11) + '] ' + $Msg
+    Write-Host $line
+    if ($script:LogPath -ne '') {
+        try { [System.IO.File]::AppendAllText($script:LogPath, $line + "`r`n", $utf8NoBom) } catch { }
+    }
+}
+
+function Enter-Phase { param([string]$Name) $script:Phase = $Name; Write-Log ('>> ' + $Name) }
+function Exit-Phase { param([string]$Note = '') if ($Note -ne '') { Write-Log ('<< ' + $script:Phase + ' ' + $Note) } else { Write-Log ('<< ' + $script:Phase) } }
+
+function Fail {
+    param([string]$Msg)
+    Write-Log $Msg 'ERROR'
+    Write-Host ''
+    Write-Host ('[失败] ' + $Msg) -ForegroundColor Red
+    if ($script:LogPath -ne '') { Write-Host ('日志: ' + $script:LogPath) }
+    exit 1
+}
+
+function Write-Prog {
+    param([string]$Text)
+    if ($NoProgress) { return }
+    try { Write-Host ("`r" + $Text.PadRight(78)) -NoNewline } catch { }
+}
+
+function Write-ProgDone {
+    if ($NoProgress) { return }
+    try { Write-Host '' } catch { }
+}
+# ============================ 值归一化 ============================
+#  同一含义的不同写法统一成一个十进制整数键：
+#    "245" / "245.0" / "0xF5" / "0xf5"  ->  "245"
+#    "-1"  / "-1.0"                     ->  "-1"
+#  这样 config.txt 里写 0xF5 还是 245 都行，数据里是十六进制还是十进制也都行。
+function Get-ValKey {
+    param([string]$S)
+    if ($null -eq $S) { return '' }
+    $t = $S.Trim().Trim('"').Trim()
+    if ($t -eq '') { return '' }
+    $neg = $false
+    if ($t.StartsWith('-')) { $neg = $true; $t = $t.Substring(1) }
+    elseif ($t.StartsWith('+')) { $t = $t.Substring(1) }
+    if ($t -match '^0[xX][0-9A-Fa-f]+$') {
+        try {
+            $v = [long]::Parse($t.Substring(2), [System.Globalization.NumberStyles]::HexNumber, $inv)
+            if ($neg) { $v = -$v }
+            return $v.ToString()
+        } catch { return '' }
+    }
+    $d = 0.0
+    if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, $inv, [ref]$d)) {
+        if ($neg) { $d = -$d }
+        return ([long]$d).ToString()
+    }
+    return ''
+}
+function Get-EncInfo {
+    param([string]$Path)
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $buf = New-Object 'byte[]' 65536
+        $n = $fs.Read($buf, 0, 65536)
+    } finally { $fs.Close() }
+    $enc = $utf8NoBom; $name = 'UTF-8'
+    if ($n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $enc = $utf8Bom }
+    elseif ($n -ge 2 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) { $enc = [System.Text.Encoding]::Unicode; $name = 'UTF-16LE' }
+    else {
+        $isUtf8 = $true
+        try { $null = (New-Object System.Text.UTF8Encoding -ArgumentList $false, $true).GetString($buf, 0, $n) } catch { $isUtf8 = $false }
+        if (-not $isUtf8) { try { $enc = [System.Text.Encoding]::GetEncoding(936); $name = 'GBK' } catch { } }
+    }
+    return @{ Enc = $name; EncObj = $enc }
+}
+function Get-ColName {
+    param([int]$Index)
+    $s = ''
+    $n = $Index
+    while ($n -gt 0) {
+        $m = ($n - 1) % 26
+        $s = [char](65 + $m) + $s
+        $n = [int][math]::Floor(($n - 1) / 26)
+    }
+    return $s
+}
+
+function Esc-Xml {
+    param([string]$S)
+    if ($null -eq $S) { return '' }
+    $s = $S
+    $s = $s.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+    $s = $s.Replace('"', '&quot;')
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $s.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -lt 32 -and $c -ne 9 -and $c -ne 10 -and $c -ne 13) { }
+        else { [void]$sb.Append($ch) }
+    }
+    return $sb.ToString()
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
+
+function New-ZipPackage {
+    param([string]$Path)
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite)
+    $zip = $null
+    try {
+        $zip = [System.IO.Compression.ZipArchive]::new($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+    } catch {
+        $zip = New-Object System.IO.Compression.ZipArchive -ArgumentList $fs, ([System.IO.Compression.ZipArchiveMode]::Create)
+    }
+    return @{ Fs = $fs; Zip = $zip }
+}
+
+function Add-ZipText {
+    param($Pkg, [string]$Name, [string]$Text)
+    $e = $Pkg.Zip.CreateEntry($Name, [System.IO.Compression.CompressionLevel]::Optimal)
+    $st = $e.Open()
+    $w = New-Object System.IO.StreamWriter -ArgumentList $st, $utf8NoBom
+    $w.Write($Text)
+    $w.Flush()
+    $w.Dispose()
+    $st.Dispose()
+}
+
+function Open-SheetXml {
+    param($Pkg, [string]$Name, [int[]]$Widths)
+    $e = $Pkg.Zip.CreateEntry($Name, [System.IO.Compression.CompressionLevel]::Optimal)
+    $st = $e.Open()
+    $w = New-Object System.IO.StreamWriter -ArgumentList $st, $utf8NoBom
+    $w.Write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+    $w.Write('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">')
+    $w.Write('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>')
+    $w.Write('<sheetFormatPr defaultRowHeight="15"/>')
+    if ($null -ne $Widths -and $Widths.Length -gt 0) {
+        $cb = New-Object System.Text.StringBuilder
+        [void]$cb.Append('<cols>')
+        for ($i = 0; $i -lt $Widths.Length; $i++) {
+            [void]$cb.Append('<col min="' + ($i + 1) + '" max="' + ($i + 1) + '" width="' + $Widths[$i] + '" customWidth="1"/>')
+        }
+        [void]$cb.Append('</cols>')
+        $w.Write($cb.ToString())
+    }
+    $w.Write('<sheetData>')
+    return @{ W = $w; St = $st; Row = 0 }
+}
+
+function Add-SheetRow {
+    param($Sheet, [object[]]$Values, [bool]$Bold)
+    $Sheet.Row++
+    $r = $Sheet.Row
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<row r="' + $r + '">')
+    for ($i = 0; $i -lt $Values.Length; $i++) {
+        $ref = (Get-ColName ($i + 1)) + $r
+        $v = $Values[$i]
+        $styleAttr = ''
+        if ($Bold) { $styleAttr = ' s="1"' }
+        if ($null -eq $v) {
+            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '/>')
+        } elseif ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) {
+            $num = ([double]$v).ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
+            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '><v>' + $num + '</v></c>')
+        } else {
+            $txt = Esc-Xml ([string]$v)
+            [void]$sb.Append('<c r="' + $ref + '" t="inlineStr"' + $styleAttr + '><is><t xml:space="preserve">' + $txt + '</t></is></c>')
+        }
+    }
+    [void]$sb.Append('</row>')
+    $Sheet.W.Write($sb.ToString())
+}
+
+function Close-SheetXml {
+    param($Sheet)
+    $Sheet.W.Write('</sheetData></worksheet>')
+    $Sheet.W.Flush()
+    $Sheet.W.Dispose()
+    $Sheet.St.Dispose()
+}
+
+# ---- 工作簿构造器：按 sheet 名单自动生成 [Content_Types] / rels / workbook.xml ----
+function New-Book {
+    param([string]$Path, [string[]]$Names)
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+        } catch {
+            Fail ('输出文件被占用，请先在 Excel 里关闭它：' + $Path)
+        }
+    }
+    $pkg = New-ZipPackage -Path $Path
+    $n = $Names.Length
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+    [void]$sb.Append('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">')
+    [void]$sb.Append('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>')
+    [void]$sb.Append('<Default Extension="xml" ContentType="application/xml"/>')
+    [void]$sb.Append('<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>')
+    for ($i = 1; $i -le $n; $i++) {
+        [void]$sb.Append('<Override PartName="/xl/worksheets/sheet' + $i + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
+    }
+    [void]$sb.Append('<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>')
+    [void]$sb.Append('</Types>')
+    Add-ZipText -Pkg $pkg -Name '[Content_Types].xml' -Text $sb.ToString()
+
+    Add-ZipText -Pkg $pkg -Name '_rels/.rels' -Text ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>')
+
+    $sb2 = New-Object System.Text.StringBuilder
+    [void]$sb2.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+    [void]$sb2.Append('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
+    for ($i = 1; $i -le $n; $i++) {
+        [void]$sb2.Append('<Relationship Id="rId' + $i + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + $i + '.xml"/>')
+    }
+    [void]$sb2.Append('<Relationship Id="rId' + ($n + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>')
+    [void]$sb2.Append('</Relationships>')
+    Add-ZipText -Pkg $pkg -Name 'xl/_rels/workbook.xml.rels' -Text $sb2.ToString()
+
+    $sb3 = New-Object System.Text.StringBuilder
+    [void]$sb3.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+    [void]$sb3.Append('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>')
+    for ($i = 1; $i -le $n; $i++) {
+        [void]$sb3.Append('<sheet name="' + (Esc-Xml $Names[$i - 1]) + '" sheetId="' + $i + '" r:id="rId' + $i + '"/>')
+    }
+    [void]$sb3.Append('</sheets></workbook>')
+    Add-ZipText -Pkg $pkg -Name 'xl/workbook.xml' -Text $sb3.ToString()
+
+    Add-ZipText -Pkg $pkg -Name 'xl/styles.xml' -Text ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>' +
+        '<borders count="1"><border/></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+        '</styleSheet>')
+
+    return $pkg
+}
+
+function Close-Book {
+    param($Pkg)
+    try { $Pkg.Zip.Dispose() } catch { }
+    try { $Pkg.Fs.Dispose() } catch { }
+}
+
+# ============================ 明文探测 / Excel 转写 ============================
+function Test-IsPlainText {
+    param([string]$Path)
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $buf = New-Object 'byte[]' 4096
+        $n = $fs.Read($buf, 0, 4096)
+        $fs.Close()
+        $fs = $null
+        if ($n -le 100) { return $true }
+        $ok = 0
+        $hasSep = $false      # 任意一种分隔符（逗号/制表/分号/竖线）
+        for ($i = 0; $i -lt $n; $i++) {
+            $b = $buf[$i]
+            if (($b -ge 32 -and $b -le 126) -or $b -eq 9 -or $b -eq 10 -or $b -eq 13 -or $b -ge 128) { $ok++ }
+            if ($b -eq 44 -or $b -eq 9 -or $b -eq 59 -or $b -eq 124) { $hasSep = $true }
+        }
+        $ratio = $ok * 100.0 / [math]::Max($n, 1)
+        if ($ratio -ge 90.0 -and $hasSep) { return $true }
+        return $false
+    }
+    catch {
+        if ($null -ne $fs) { try { $fs.Close() } catch { } }
+        return $false
+    }
+}
+
+function Invoke-ExcelTranscribe {
+    param([string]$InPath, [string]$OutPath)
+
+    $vbaCode = @'
+Option Explicit
+
+Public Function Ping() As String
+    Ping = "pong"
+End Function
+
+Public Function CopyPlain(ByVal sArg As String) As String
+    ' 二进制原样拷贝：不解码、不转码、不切行，保证与源文件逐字节一致
+    Dim p As Long, sIn As String, sOut As String
+    Dim st As Object, st2 As Object, buf As Variant, nBytes As Double
+    On Error GoTo EH
+    p = InStr(1, sArg, "|")
+    If p = 0 Then
+        CopyPlain = "ERR badarg"
+        Exit Function
+    End If
+    sIn = Left$(sArg, p - 1)
+    sOut = Mid$(sArg, p + 1)
+
+    Set st = CreateObject("ADODB.Stream")
+    st.Type = 1
+    st.Open
+    st.LoadFromFile sIn
+
+    Set st2 = CreateObject("ADODB.Stream")
+    st2.Type = 1
+    st2.Open
+
+    nBytes = 0
+    Do While Not st.EOS
+        buf = st.Read(65536)
+        If LenB(buf) = 0 Then Exit Do
+        st2.Write buf
+        nBytes = nBytes + LenB(buf)
+    Loop
+    st2.SaveToFile sOut, 2
+    st2.Close
+    st.Close
+    Set st = Nothing
+    Set st2 = Nothing
+
+    CopyPlain = "OK bytes=" & Format$(nBytes, "0")
+    Exit Function
+EH:
+    On Error Resume Next
+    If Not st Is Nothing Then st.Close
+    If Not st2 Is Nothing Then st2.Close
+    Set st = Nothing
+    Set st2 = Nothing
+    CopyPlain = "ERR " & CStr(Err.Number) & " " & Err.Description
+End Function
+'@
+
+    $xl = $null
+    $wb = $null
+    try {
+        Write-Prog '启动 Excel ...'
+        $xl = New-Object -ComObject Excel.Application
+        $xl.Visible = $false
+        $xl.DisplayAlerts = $false
+        $xl.EnableEvents = $false
+        try { $xl.AskToUpdateLinks = $false } catch { }
+        try { $xl.Interactive = $false } catch { }
+        try { $xl.AutomationSecurity = 1 } catch { }
+
+        $wb = $xl.Workbooks.Add()
+        $proj = $null
+        $vbErr = ''
+        try { $proj = $wb.VBProject } catch { $proj = $null; $vbErr = $_.Exception.Message }
+        if ($null -eq $proj) {
+            Fail ('无法访问 VBA 工程。请手动打开 Excel：文件 -> 选项 -> 信任中心 -> 信任中心设置 -> 宏设置，勾选「信任对 VBA 工程对象模型的访问」，然后重跑。原始错误: ' + $vbErr)
+        }
+
+        $comp = $proj.VBComponents.Add(1)
+        $comp.Name = 'SigStats'
+        $comp.CodeModule.AddFromString($vbaCode)
+
+        $ping = $null
+        try { $ping = [string]$xl.Run('SigStats.Ping') } catch {
+            try {
+                $t = $xl.GetType()
+                $ping = [string]$t.InvokeMember('Run', [System.Reflection.BindingFlags]::InvokeMethod, $null, $xl, @('SigStats.Ping'))
+            } catch { Fail ('宏无法运行：' + $_.Exception.Message + '。若提示 macro may not be available，说明宏被安全策略禁用，需在信任中心启用宏。') }
+        }
+        if ($ping -ne 'pong') { Fail ('宏运行异常，返回: ' + $ping) }
+
+        if (Test-Path -LiteralPath $OutPath) { Remove-Item -LiteralPath $OutPath -Force -ErrorAction SilentlyContinue }
+
+        Write-Prog 'Excel 转写中（10~60 秒，请勿关闭 Excel）...'
+        $res = ''
+        try { $res = [string]$xl.Run('SigStats.CopyPlain', ($InPath + '|' + $OutPath)) }
+        catch {
+            try {
+                $t = $xl.GetType()
+                $res = [string]$t.InvokeMember('Run', [System.Reflection.BindingFlags]::InvokeMethod, $null, $xl, @('SigStats.CopyPlain', ($InPath + '|' + $OutPath)))
+            } catch { Fail ('调用 VBA 转写失败：' + $_.Exception.Message) }
+        }
+
+        if ($res -notmatch '^OK') {
+            $hint = ''
+            if ($res -match '^ERR 0') {
+                $hint = '  —— ERR 0 通常是：① Excel 里开着同名文件  ② 上次运行的 EXCEL.EXE 残留（任务管理器结束它）  ③ 输出目录不可写'
+            }
+            Fail ('VBA 转写失败: ' + $res + $hint)
+        }
+        if (-not (Test-Path -LiteralPath $OutPath)) { Fail ('转写后没有生成明文文件: ' + $OutPath) }
+
+        $plainInfo = New-Object System.IO.FileInfo -ArgumentList $OutPath
+        if ($res -match 'bytes=([0-9]+)') {
+            $nBytes = [double]$Matches[1]
+            $delta = [math]::Abs([double]$plainInfo.Length - $nBytes)
+            if ($delta -gt 64) { Fail ('转写大小不一致（应 ' + $nBytes + ' 字节，实际 ' + $plainInfo.Length + '），可能截断') }
+        }
+        if (-not (Test-IsPlainText $OutPath)) { Fail ('转写出来的仍是密文: ' + $OutPath) }
+
+        Write-Log ('  转写完成: ' + $plainInfo.Length + ' bytes')
+    }
+    finally {
+        try { if ($null -ne $wb) { $wb.Close($false) } } catch { }
+        try { if ($null -ne $xl) { $xl.Quit() } } catch { }
+        try { if ($null -ne $xl) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) } } catch { }
+        [System.GC]::Collect()
+        [System.GC]::WaitForPendingFinalizers()
+        $xl = $null
+        $wb = $null
+    }
+    Write-ProgDone
+    # 确认 Excel 已退出（没退干净会锁住文件，影响下一次运行）
+    try {
+        Start-Sleep -Milliseconds 300
+        $left = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue)
+        if ($left.Count -gt 0) { Write-Log ('  ! 转写后仍有 ' + $left.Count + ' 个 EXCEL.EXE 未退出，建议加 -KillExcel 重跑') 'WARN' }
+    } catch { }
+}
+
+
+# ============================================================================
+#  解析内核（C#）
+# ============================================================================
+$script:CoreOk = $false
+try {
+    $coreSrc = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+public class Ev2 {
+    public string File;
+    public double T0, T1;
+    public int FromG = int.MinValue;   // 事件起点的当前档
+    public int ToG = int.MinValue;     // 目标档
+    public bool Arrived;               // 当前档是否到达目标
+    public List<int> StepSeq = new List<int>();
+    public Dictionary<int,double> StepDur = new Dictionary<int,double>();
+}
+
+public static class Parse2 {
+    public static int Key(string s) {
+        if (s == null) return int.MinValue;
+        var t = s.Trim().Trim('"').Trim();
+        if (t.Length == 0) return int.MinValue;
+        bool neg = false;
+        if (t[0] == '-') { neg = true; t = t.Substring(1); }
+        else if (t[0] == '+') { t = t.Substring(1); }
+        if (t.Length > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) {
+            long v;
+            if (long.TryParse(t.Substring(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out v))
+                return (int)(neg ? -v : v);
+            return int.MinValue;
+        }
+        double d;
+        if (double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d))
+            return (int)(neg ? -d : d);
+        return int.MinValue;
+    }
+
+    static void AddDur(Ev2 ev, int step, double dur) {
+        if (ev == null || step <= 0 || dur <= 0) return;
+        if (!ev.StepDur.ContainsKey(step)) ev.StepDur[step] = 0.0;
+        ev.StepDur[step] += dur;
+        if (ev.StepSeq.Count == 0 || ev.StepSeq[ev.StepSeq.Count - 1] != step) ev.StepSeq.Add(step);
+    }
+
+    public static void Run(string path, Encoding enc, int skip, char delim,
+        int cTime, int cTgt, int cStep, int cCur, string fileName,
+        List<Ev2> events,
+        out int nRows, out double tFirst, out double tLast,
+        out int nTgt, out int nStep, out int nCur,
+        out Dictionary<int,int> tgtDist, out Dictionary<int,int> curDist)
+    {
+        nRows = 0; tFirst = double.NaN; tLast = double.NaN;
+        nTgt = 0; nStep = 0; nCur = 0;
+        tgtDist = new Dictionary<int,int>(); curDist = new Dictionary<int,int>();
+
+        Ev2 cur = null;                  // 当前事件
+        int lastTgt = int.MinValue;      // 最近一次目标档
+        int lastStep = int.MinValue;     // 最近一次步骤
+        int lastGear = int.MinValue;     // 最近一次当前档
+        double stepStart = 0.0;
+        double lastTs = 0.0;
+
+        using (var sr = new StreamReader(path, enc, true, 1048576)) {
+            for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
+            while (!sr.EndOfStream) {
+                var ln = sr.ReadLine();
+                if (string.IsNullOrEmpty(ln)) continue;
+                var tok = ln.Split(delim);
+                if (tok.Length <= cTime) continue;
+                double ts;
+                if (!double.TryParse(tok[cTime].Trim(), System.Globalization.NumberStyles.Float,
+                                     System.Globalization.CultureInfo.InvariantCulture, out ts)) continue;
+                nRows++;
+                if (double.IsNaN(tFirst)) tFirst = ts;
+                tLast = ts;
+
+                int tgt  = (cTgt  >= 0 && tok.Length > cTgt)  ? Key(tok[cTgt])  : int.MinValue;
+                int step = (cStep >= 0 && tok.Length > cStep) ? Key(tok[cStep]) : int.MinValue;
+                int gear = (cCur  >= 0 && tok.Length > cCur)  ? Key(tok[cCur])  : int.MinValue;
+
+                // ---- 目标档变化 => 关闭旧事件、开新事件 ----
+                if (tgt != int.MinValue && lastTgt == int.MinValue) {
+                    // 文件首次读到目标档：只记基线，不算换挡
+                    lastTgt = tgt;
+                } else if (tgt != int.MinValue && tgt != lastTgt) {
+                    // 先把旧事件收尾（若未到达，用最近时刻）
+                    if (cur != null) {
+                        if (!cur.Arrived) cur.T1 = lastTs;
+                        events.Add(cur);
+                        cur = null;
+                    }
+                    var ev = new Ev2 {
+                        File = fileName, T0 = ts, T1 = ts,
+                        FromG = (lastGear == int.MinValue ? int.MinValue : lastGear),
+                        ToG = tgt
+                    };
+                    // 目标 == 当前：不是换挡
+                    if (lastGear != int.MinValue && lastGear == tgt) {
+                        // 记录但不输出为换挡
+                        ev.Arrived = true;
+                        ev.T1 = ts;
+                        events.Add(ev);
+                    } else {
+                        cur = ev;
+                        if (step != int.MinValue && step > 0) { stepStart = ts; lastStep = step; }
+                    }
+                    lastTgt = tgt;
+                }
+
+                // ---- 阶段累计（换挡事件进行中）----
+                if (cur != null && step != int.MinValue && step != lastStep) {
+                    if (lastStep > 0) AddDur(cur, lastStep, ts - stepStart);
+                    lastStep = step;
+                    stepStart = ts;
+                }
+
+                // ---- 当前档到达目标 => 结束事件 ----
+                if (gear != int.MinValue) {
+                    lastGear = gear;
+                    if (cur != null && gear == cur.ToG) {
+                        if (lastStep > 0) { AddDur(cur, lastStep, ts - stepStart); lastStep = step; stepStart = ts; }
+                        cur.Arrived = true;
+                        cur.T1 = ts;
+                        events.Add(cur);
+                        cur = null;
+                    }
+                }
+
+                // 统计
+                if (tgt != int.MinValue) { nTgt++; if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; }
+                if (step != int.MinValue) nStep++;
+                if (gear != int.MinValue) { nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; }
+                lastTs = ts;
+            }
+        }
+        if (cur != null) { cur.T1 = lastTs; events.Add(cur); }
+    }
+}
+'@
+    Add-Type -TypeDefinition $coreSrc -Language CSharp -ErrorAction Stop
+    $script:CoreOk = $true
+} catch {
+    Write-Log ('C# 内核编译失败: ' + $_.Exception.Message) 'ERROR'
+}
+
+# ============================================================================
+#  配置
+# ============================================================================
+$Cfg = @{
+    ColTime  = 'Time'
+    ColTgt   = 'TS1_TC1_shiftgeartarget'
+    ColStep  = 'TS5_TCU_Shift_exp_step'
+    ColCur   = 'TS6_TCU_motor_current_gear'
+    MinShiftMs = 30
+}
+
+function Read-Config {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    foreach ($line in [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)) {
+        $l = $line.Trim()
+        if ($l -eq '' -or $l.StartsWith('#')) { continue }
+        $eq = $l.IndexOf('=')
+        if ($eq -le 0) { continue }
+        $k = $l.Substring(0, $eq).Trim()
+        $v = $l.Substring($eq + 1).Trim()
+        $hp = $v.IndexOf('#')
+        if ($hp -ge 0) { $v = $v.Substring(0, $hp).Trim() }
+        if ($Cfg.ContainsKey($k)) { $Cfg[$k] = $v }
+    }
+}
+
+# 信号定义（用于输出「信号定义」sheet）
+$SignalDef = @(
+    @('目标档', 'TS1_TC1_shiftgeartarget', '-1 倒档 / 0 空档 / 1 一档 / 2 二档（旧 DBC 的 120/119/98 不适用）'),
+    @('换挡步骤', 'TS5_TCU_Shift_exp_step', '-1 无效 / 0 空闲 / 1 准备 / 2 请求 / 3 降扭 / 4 摘档 / 5 调速 / 6 进档 / 7 升扭'),
+    @('当前档', 'TS6_TCU_motor_current_gear', '0 空档 / 1 一档 / 2 二档 / 9 Gear11 过渡 / 10 Gear22 过渡（9、10 不算到位）')
+)
+
+$StepName = @{ -1 = '无效'; 0 = '空闲'; 1 = '准备'; 2 = '请求'; 3 = '降扭'; 4 = '摘档'; 5 = '调速'; 6 = '进档'; 7 = '升扭' }
+$GearName = @{ -4 = '无效'; -3 = '无效'; -2 = '无效'; -1 = '倒档'; 0 = '空档'; 1 = '1档'; 2 = '2档'; 3 = '3档'; 4 = '4档'; 5 = '5档'; 6 = 'D'; 7 = 'NN'; 8 = 'NP'; 9 = 'Gear11'; 10 = 'Gear22' }
+
+function Get-StepName { param($v) if ($null -eq $v) { return '?' } $k = [int]$v; if ($StepName.ContainsKey($k)) { return [string]$StepName[$k] }; return ('步' + [string]$k) }
+function Get-GearName2 { param($v) if ($null -eq $v) { return '?' } $k = [int]$v; if ($GearName.ContainsKey($k)) { return [string]$GearName[$k] }; return ('档' + [string]$k) }
+
+# ============================================================================
+#  文件枚举 / 主流程
+# ============================================================================
+if ($LogFile -eq '') { $LogFile = Join-Path $PSScriptRoot 'v2.log' }
+$script:LogPath = $LogFile
+try { [System.IO.File]::WriteAllText($script:LogPath, '', $utf8NoBom) } catch { }
+
+Enter-Phase 'INIT'
+Write-Log ('ShiftScope V2  ' + $script:Ver)
+$cfgPath = if ($ConfigFile -ne '') { $ConfigFile } else { Join-Path $PSScriptRoot 'config.txt' }
+Read-Config $cfgPath
+
+if ($InFile -ne '') {
+    $files = @((Resolve-Path -LiteralPath $InFile).Path)
+} else {
+    $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '\.(csv|ascii|txt)$' -and $_.Name -notlike '*config*' -and $_.Name -notlike '*_plain*' -and $_.Name -notlike 'v2*' } |
+        Sort-Object Name | ForEach-Object { $_.FullName })
+}
+if ($files.Count -eq 0) { Fail '目录里没有 csv/ascii/txt 数据文件' }
+if ($OutFile -eq '') { $OutFile = Join-Path $PSScriptRoot '换挡事件_V2.xlsx' }
+
+Write-Log ('待处理文件: ' + $files.Count + ' 个')
+
+Enter-Phase 'PARSE'
+$allEvents = New-Object System.Collections.ArrayList
+$fileInfo = New-Object System.Collections.ArrayList
+
+foreach ($fp in $files) {
+    $fi = New-Object System.IO.FileInfo -ArgumentList $fp
+    Write-Log ('  ' + $fi.Name + '  (' + [math]::Round($fi.Length/1MB,2) + ' MB)')
+
+    $srcPath = $fp
+    if (-not $NoTranscribe -and -not (Test-IsPlainText $fp)) {
+        $tmpRoot = $env:TEMP; if ([string]::IsNullOrWhiteSpace($tmpRoot)) { $tmpRoot = [System.IO.Path]::GetTempPath() }
+        $plainPath = Join-Path $tmpRoot ('v2_' + $fi.BaseName + '_plain.dat')
+        $stale = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue)
+        if ($stale.Count -gt 0) {
+            Write-Log ('  清理残留 EXCEL.EXE: ' + $stale.Count + ' 个') 'WARN'
+            foreach ($sp in $stale) { try { Stop-Process -Id $sp.Id -Force -ErrorAction Stop } catch { } }
+            Start-Sleep -Milliseconds 1200
+        }
+        if (Test-Path -LiteralPath $plainPath) { try { Remove-Item -LiteralPath $plainPath -Force } catch { } }
+        Invoke-ExcelTranscribe $fp $plainPath
+        if (-not (Test-Path -LiteralPath $plainPath)) { Fail ('转写未生成文件: ' + $plainPath) }
+        $srcPath = $plainPath
+        [void]$tempFiles.Add($plainPath)
+        Write-Log '  已转写为明文'
+    }
+
+    $encInfo = Get-EncInfo $srcPath
+    $lines = @()
+    $headSr = New-Object System.IO.StreamReader($srcPath, $encInfo.EncObj, $true, 1048576)
+    try { for ($i = 0; $i -lt 200 -and -not $headSr.EndOfStream; $i++) { $lines += $headSr.ReadLine() } }
+    finally { $headSr.Close() }
+    if ($lines.Length -lt 2) { Write-Log '  跳过（行数不足）' 'WARN'; continue }
+
+    $delim = Detect-Delim $lines[0]
+    $hdrIdx = -1
+    for ($i = 0; $i -lt [math]::Min(30, $lines.Length); $i++) {
+        if ($lines[$i] -eq '') { continue }
+        $parts = Split-CsvLine $lines[$i] $delim
+        $f0 = ([string]$parts[0]).Trim().Trim('"')
+        if ($f0 -match '^Time' -or $f0 -ieq 'time') { $hdrIdx = $i; break }
+    }
+    if ($hdrIdx -lt 0) { $hdrIdx = 0 }
+    $delimCh = [char]$delim
+    $header = Split-CsvLine $lines[$hdrIdx] $delimCh
+    $colCount = $header.Length
+    $dataStart = $hdrIdx + 1
+
+    function Find-Col2 { param([string]$Key)
+        if ([string]::IsNullOrWhiteSpace($Key)) { return -1 }
+        for ($ci = 0; $ci -lt $colCount; $ci++) {
+            if (([string]$header[$ci]).Trim().IndexOf($Key, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $ci }
+        }
+        return -1
+    }
+    $cTime = Find-Col2 $Cfg.ColTime
+    $cTgt  = Find-Col2 $Cfg.ColTgt
+    $cStep = Find-Col2 $Cfg.ColStep
+    $cCur  = Find-Col2 $Cfg.ColCur
+    Write-Log ('  列定位: time=' + $cTime + ' 目标=' + $cTgt + ' 步骤=' + $cStep + ' 当前=' + $cCur + '  (共' + $colCount + '列)')
+    if ($cTgt -lt 0) { Write-Log ('  ! 未找到目标档列: ' + $Cfg.ColTgt) 'WARN'; continue }
+
+    $evs = New-Object 'System.Collections.Generic.List[Ev2]'
+    $nRows = 0; [double]$tFirst = 0; [double]$tLast = 0
+    $nTgt = 0; $nStep = 0; $nCur = 0; $tgtDist = $null; $curDist = $null
+
+    [Parse2]::Run($srcPath, $encInfo.EncObj, $dataStart, $delimCh, $cTime, $cTgt, $cStep, $cCur, $fi.Name,
+        $evs, [ref]$nRows, [ref]$tFirst, [ref]$tLast, [ref]$nTgt, [ref]$nStep, [ref]$nCur, [ref]$tgtDist, [ref]$curDist)
+
+    $tgtTxt = if ($null -ne $tgtDist) { (($tgtDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$tgtDist[$_] }) -join '  ' } else { '' }
+    $curTxt = if ($null -ne $curDist) { (($curDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$curDist[$_] }) -join '  ' } else { '' }
+    Write-Log ('  行=' + $nRows + '  事件=' + $evs.Count)
+    Write-Log ('  目标档取值: ' + $tgtTxt)
+    Write-Log ('  当前档取值: ' + $curTxt)
+
+    foreach ($e in $evs) { [void]$allEvents.Add($e) }
+    [void]$fileInfo.Add(@{ Name = $fi.Name; Rows = $nRows; T0 = $tFirst; T1 = $tLast; Enc = $encInfo.Enc })
+}
+
+# ============================================================================
+#  写 xlsx（3 个 sheet：换挡事件 / 信号定义 / 文件清单）
+# ============================================================================
+Enter-Phase 'WRITE'
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '信号定义', '文件清单')
+$sheetNo = 1
+
+$sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(8,14,13,13,10,14,26,10,10,10,10,10)
+Add-SheetRow -Sheet $sh1 -Bold $true -Values @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','步骤序列','降扭(ms)','摘档(ms)','调速(ms)','进档(ms)','升扭(ms)')
+$sheetNo++
+$idx = 0
+foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
+    $idx++
+    $dur = ([double]$e.T1 - [double]$e.T0) * 1000.0
+    if ($dur -lt 0) { $dur = 0 }
+    $seq = if ($e.StepSeq.Count -gt 0) { (($e.StepSeq | ForEach-Object { Get-StepName $_ }) -join '→') } else { '/' }
+    $d3 = 0.0; $d4 = 0.0; $d5 = 0.0; $d6 = 0.0; $d7 = 0.0
+    if ($null -ne $e.StepDur) {
+        foreach ($k in $e.StepDur.Keys) {
+            switch ([int]$k) { 3 { $d3 = [double]$e.StepDur[$k] * 1000.0 } 4 { $d4 = [double]$e.StepDur[$k] * 1000.0 } 5 { $d5 = [double]$e.StepDur[$k] * 1000.0 } 6 { $d6 = [double]$e.StepDur[$k] * 1000.0 } 7 { $d7 = [double]$e.StepDur[$k] * 1000.0 } }
+        }
+    }
+    $pair = (Get-GearName2 $e.FromG) + '→' + (Get-GearName2 $e.ToG)
+    Add-SheetRow -Sheet $sh1 -Bold $false -Values @(
+        [int]$idx, [string]$e.File,
+        [double][math]::Round([double]$e.T0, 6), [double][math]::Round([double]$e.T1, 6),
+        [double][math]::Round($dur, 1), $pair, $seq,
+        [double][math]::Round($d3, 1), [double][math]::Round($d4, 1), [double][math]::Round($d5, 1),
+        [double][math]::Round($d6, 1), [double][math]::Round($d7, 1)
+    )
+}
+Close-SheetXml -Sheet $sh1
+
+$sh2 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(12,34,90)
+Add-SheetRow -Sheet $sh2 -Bold $true -Values @('用途','信号','取值定义')
+$sheetNo++
+foreach ($d in $SignalDef) { Add-SheetRow -Sheet $sh2 -Bold $false -Values @($d[0], $d[1], $d[2]) }
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件起点', 'TS1_TC1_shiftgeartarget', '目标档发生变化的那一刻')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('事件终点', 'TS6_TCU_motor_current_gear', '当前档到达目标档（9/10 过渡位不算到位）')
+Add-SheetRow -Sheet $sh2 -Bold $false -Values @('阶段耗时', 'TS5_TCU_Shift_exp_step', '3 降扭 / 4 摘档 / 5 调速 / 6 进档 / 7 升扭 各自累计时长')
+Close-SheetXml -Sheet $sh2
+
+$sh3 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(24,12,13,13,10)
+Add-SheetRow -Sheet $sh3 -Bold $true -Values @('文件','行数','起始(s)','结束(s)','编码')
+$sheetNo++
+foreach ($f in $fileInfo) {
+    Add-SheetRow -Sheet $sh3 -Bold $false -Values @(
+        [string]$f.Name, [int]$f.Rows,
+        [double][math]::Round([double]$f.T0, 3), [double][math]::Round([double]$f.T1, 3), [string]$f.Enc)
+}
+Close-SheetXml -Sheet $sh3
+
+Close-Book -Pkg $pkg
+Write-Log ('输出: ' + $OutFile + '   事件数=' + $allEvents.Count)
+
+if (-not $KeepTemp) {
+    foreach ($tp in $tempFiles) { try { if (Test-Path -LiteralPath $tp) { Remove-Item -LiteralPath $tp -Force } } catch { } }
+}
+Write-Log '完成'

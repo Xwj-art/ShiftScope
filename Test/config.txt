@@ -1,0 +1,9 @@
+# ShiftScope V2 配置（键 = 值，可省略 = 用内置默认）
+# 列名关键字：按表头做子串匹配
+ColTime  = Time
+ColTgt   = TS1_TC1_shiftgeartarget
+ColStep  = TS5_TCU_Shift_exp_step
+ColCur   = TS6_TCU_motor_current_gear
+
+# 过滤：事件时长小于该值标记（ms）
+MinShiftMs = 30
