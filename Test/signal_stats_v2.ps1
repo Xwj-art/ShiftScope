@@ -548,7 +548,7 @@ public static class Parse2 {
     }
 
     static void AddDur(Ev2 ev, int step, double dur) {
-        if (ev == null || step <= 0 || dur <= 0) return;
+        if (ev == null || step < 3 || step > 7 || dur <= 0) return;
         if (!ev.StepDur.ContainsKey(step)) ev.StepDur[step] = 0.0;
         ev.StepDur[step] += dur;
         if (ev.StepSeq.Count == 0 || ev.StepSeq[ev.StepSeq.Count - 1] != step) ev.StepSeq.Add(step);
@@ -565,10 +565,11 @@ public static class Parse2 {
         nTgt = 0; nStep = 0; nCur = 0;
         tgtDist = new Dictionary<int,int>(); curDist = new Dictionary<int,int>();
 
-        Ev2 cur = null;                  // 当前事件
-        int lastTgt = int.MinValue;      // 最近一次目标档
-        int lastStep = int.MinValue;     // 最近一次步骤
-        int lastGear = int.MinValue;     // 最近一次当前档
+        Ev2 ev = null;
+        int lastTgt = int.MinValue;
+        int lastGear = int.MinValue;
+        int curStep = int.MinValue;
+        int stepOfEv = int.MinValue;
         double stepStart = 0.0;
         double lastTs = 0.0;
 
@@ -590,62 +591,40 @@ public static class Parse2 {
                 int step = (cStep >= 0 && tok.Length > cStep) ? Key(tok[cStep]) : int.MinValue;
                 int gear = (cCur  >= 0 && tok.Length > cCur)  ? Key(tok[cCur])  : int.MinValue;
 
-                // ---- 目标档变化 => 关闭旧事件、开新事件 ----
-                if (tgt != int.MinValue && lastTgt == int.MinValue) {
-                    // 文件首次读到目标档：只记基线，不算换挡
-                    lastTgt = tgt;
-                } else if (tgt != int.MinValue && tgt != lastTgt) {
-                    // 先把旧事件收尾（若未到达，用最近时刻）
-                    if (cur != null) {
-                        if (!cur.Arrived) cur.T1 = lastTs;
-                        events.Add(cur);
-                        cur = null;
-                    }
-                    var ev = new Ev2 {
-                        File = fileName, T0 = ts, T1 = ts,
-                        FromG = (lastGear == int.MinValue ? int.MinValue : lastGear),
-                        ToG = tgt
-                    };
-                    // 目标 == 当前：不是换挡
-                    if (lastGear != int.MinValue && lastGear == tgt) {
-                        // 记录但不输出为换挡
-                        ev.Arrived = true;
-                        ev.T1 = ts;
-                        events.Add(ev);
-                    } else {
-                        cur = ev;
-                        if (step != int.MinValue && step > 0) { stepStart = ts; lastStep = step; }
-                    }
-                    lastTgt = tgt;
-                }
+                if (gear != int.MinValue) { lastGear = gear; nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; }
+                if (tgt != int.MinValue)  { lastTgt = tgt;   nTgt++;  if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; }
+                if (step != int.MinValue) { curStep = step;  nStep++; }
 
-                // ---- 阶段累计（换挡事件进行中）----
-                if (cur != null && step != int.MinValue && step != lastStep) {
-                    if (lastStep > 0) AddDur(cur, lastStep, ts - stepStart);
-                    lastStep = step;
+                if (curStep == int.MinValue) { lastTs = ts; continue; }
+
+                // ---- 开事件：步骤 == 3（降扭）----
+                if (ev == null && curStep == 3) {
+                    int from = (lastGear != int.MinValue) ? lastGear : lastTgt;
+                    int to   = (lastTgt  != int.MinValue) ? lastTgt  : lastGear;
+                    ev = new Ev2 { File = fileName, T0 = ts, T1 = ts, FromG = from, ToG = to };
+                    stepOfEv = 3; stepStart = ts;
+                }
+                // ---- 步骤切换：结算上一段，遇到归零/负值则收尾 ----
+                else if (ev != null && curStep != stepOfEv) {
+                    if (stepOfEv >= 3 && stepOfEv <= 7) AddDur(ev, stepOfEv, ts - stepStart);
+                    stepOfEv = curStep;
                     stepStart = ts;
-                }
-
-                // ---- 当前档到达目标 => 结束事件 ----
-                if (gear != int.MinValue) {
-                    lastGear = gear;
-                    if (cur != null && gear == cur.ToG) {
-                        if (lastStep > 0) { AddDur(cur, lastStep, ts - stepStart); lastStep = step; stepStart = ts; }
-                        cur.Arrived = true;
-                        cur.T1 = ts;
-                        events.Add(cur);
-                        cur = null;
+                    if (curStep < 3) {              // 回到 2/1/0/-1 => 本次换挡结束
+                        ev.T1 = ts;
+                        ev.Arrived = true;
+                        events.Add(ev);
+                        if (ev.ToG != int.MinValue) { lastGear = ev.ToG; }
+                        ev = null;
                     }
                 }
-
-                // 统计
-                if (tgt != int.MinValue) { nTgt++; if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; }
-                if (step != int.MinValue) nStep++;
-                if (gear != int.MinValue) { nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; }
                 lastTs = ts;
             }
         }
-        if (cur != null) { cur.T1 = lastTs; events.Add(cur); }
+        if (ev != null) {
+            if (stepOfEv >= 3 && stepOfEv <= 7) AddDur(ev, stepOfEv, lastTs - stepStart);
+            ev.T1 = lastTs;
+            events.Add(ev);
+        }
     }
 }
 '@
