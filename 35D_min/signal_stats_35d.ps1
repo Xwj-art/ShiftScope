@@ -2215,8 +2215,8 @@ foreach ($bk in @('中桥', '后桥')) {
             if ($orderBad) { $ck.OrderBad++; Add-Bad $ev '阶段顺序异常' ('序列=' + $ev.SeqText) }
 
             # 物理校验：静态换挡不可能有全部四步
-            $toN = ([int]$ev.ToG -eq 0)
-            $fromN = ([int]$ev.FromG -eq 0)
+            $toN = ([string]$ev.ToName -eq '空档')
+            $fromN = ([string]$ev.FromName -eq '空档')
             $lbl = Get-PairLabel $ev
             if ($toN) {
                 if ($p2 -le 0.5) { $ck.ToN_NoDis++; Add-Bad $ev '到空档却没有摘档' ($lbl + ' 摘档=' + [math]::Round($p2, 0) + 'ms') }
