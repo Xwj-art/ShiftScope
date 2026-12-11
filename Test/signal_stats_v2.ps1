@@ -517,6 +517,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
+public class Seg2 {
+    public string File;
+    public int Val;
+    public double T0, T1;
+    public int Gear = int.MinValue;
+    public int Tgt  = int.MinValue;
+}
+
 public class Ev2 {
     public string File;
     public double T0, T1;
@@ -525,6 +533,8 @@ public class Ev2 {
     public bool Arrived;               // 当前档是否到达目标
     public List<int> StepSeq = new List<int>();
     public Dictionary<int,double> StepDur = new Dictionary<int,double>();
+    public List<string> RetryAt = new List<string>();   // 重复步骤的起始时刻
+    public bool Retry;
 }
 
 public static class Parse2 {
@@ -559,7 +569,7 @@ public static class Parse2 {
 
     public static void Run(string path, Encoding enc, int skip, char delim,
         int cTime, int cTgt, int cStep, int cCur, string fileName,
-        List<Ev2> events,
+        List<Ev2> events, List<Seg2> segments,
         out int nRows, out double tFirst, out double tLast,
         out int nTgt, out int nStep, out int nCur,
         out Dictionary<int,int> tgtDist, out Dictionary<int,int> curDist)
@@ -569,12 +579,14 @@ public static class Parse2 {
         tgtDist = new Dictionary<int,int>(); curDist = new Dictionary<int,int>();
 
         Ev2 ev = null;
-        int lastTgt = int.MinValue;
-        int lastGear = int.MinValue;
+        int lastTgt = int.MinValue;      // 最近稳定目标档
+        int lastGear = int.MinValue;     // 最近稳定当前档（用于分段显示）
+        int fromGear = int.MinValue;     // 本次换挡的起点档（事件期间不更新）
         int curStep = int.MinValue;
         int stepOfEv = int.MinValue;
         double stepStart = 0.0;
         double lastTs = 0.0;
+        Seg2 seg = null;
 
         using (var sr = new StreamReader(path, enc, true, 1048576)) {
             for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
@@ -594,7 +606,13 @@ public static class Parse2 {
                 int step = (cStep >= 0 && tok.Length > cStep) ? Key(tok[cStep]) : int.MinValue;
                 int gear = (cCur  >= 0 && tok.Length > cCur)  ? Key(tok[cCur])  : int.MinValue;
 
-                if (gear != int.MinValue) { nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++; if (Stable(gear)) lastGear = gear; }
+                if (gear != int.MinValue) {
+                    nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++;
+                    if (Stable(gear)) {
+                        lastGear = gear;
+                        if (fromGear == int.MinValue) fromGear = gear;   // 文件起始档位
+                    }
+                }
                 if (tgt != int.MinValue)  { nTgt++;  if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; if (Stable(tgt)) lastTgt = tgt; }
                 if (step != int.MinValue) { curStep = step;  nStep++; }
 
@@ -602,27 +620,40 @@ public static class Parse2 {
 
                 // ---- 开事件：步骤 == 3（降扭）----
                 if (ev == null && curStep == 3) {
-                    int from = (lastGear != int.MinValue) ? lastGear : lastTgt;
+                    int from = (fromGear != int.MinValue) ? fromGear : ((lastGear != int.MinValue) ? lastGear : lastTgt);
                     int to   = (lastTgt  != int.MinValue) ? lastTgt  : lastGear;
                     ev = new Ev2 { File = fileName, T0 = ts, T1 = ts, FromG = from, ToG = to };
                     stepOfEv = 3; stepStart = ts;
                 }
                 // ---- 步骤切换：结算上一段，遇到归零/负值则收尾 ----
                 else if (ev != null && curStep != stepOfEv) {
-                    if (stepOfEv >= 3 && stepOfEv <= 7) AddDur(ev, stepOfEv, ts - stepStart);
+                    if (stepOfEv >= 3 && stepOfEv <= 7) {
+                        AddDur(ev, stepOfEv, ts - stepStart);
+                        // 同一事件内重复出现某步骤 => 重试
+                        if (ev.StepDur.ContainsKey(stepOfEv) && ev.StepSeq.FindAll(delegate(int x) { return x == stepOfEv; }).Count > 1) {
+                            ev.Retry = true;
+                            ev.RetryAt.Add(stepOfEv.ToString() + "@" + stepStart.ToString("0.000"));
+                        }
+                    }
                     stepOfEv = curStep;
                     stepStart = ts;
                     if (curStep < 3) {              // 回到 2/1/0/-1 => 本次换挡结束
                         ev.T1 = ts;
                         ev.Arrived = true;
                         events.Add(ev);
-                        if (ev.ToG != int.MinValue) { lastGear = ev.ToG; }
+                        if (ev.ToG != int.MinValue) { fromGear = ev.ToG; lastGear = ev.ToG; }
                         ev = null;
                     }
+                }
+                // ---- 状态分段（每段步骤的起止 + 当时的档位）----
+                if (curStep != int.MinValue && (seg == null || seg.Val != curStep)) {
+                    if (seg != null) { seg.T1 = ts; segments.Add(seg); }
+                    seg = new Seg2 { File = fileName, Val = curStep, T0 = ts, T1 = ts, Gear = lastGear, Tgt = lastTgt };
                 }
                 lastTs = ts;
             }
         }
+        if (seg != null) { seg.T1 = lastTs; segments.Add(seg); }
         if (ev != null) {
             if (stepOfEv >= 3 && stepOfEv <= 7) AddDur(ev, stepOfEv, lastTs - stepStart);
             ev.T1 = lastTs;
@@ -706,6 +737,7 @@ Write-Log ('待处理文件: ' + $files.Count + ' 个')
 
 Enter-Phase 'PARSE'
 $allEvents = New-Object System.Collections.ArrayList
+$allSegs = New-Object System.Collections.ArrayList
 $fileInfo = New-Object System.Collections.ArrayList
 
 foreach ($fp in $files) {
@@ -766,11 +798,12 @@ foreach ($fp in $files) {
     if ($cTgt -lt 0) { Write-Log ('  ! 未找到目标档列: ' + $Cfg.ColTgt) 'WARN'; continue }
 
     $evs = New-Object 'System.Collections.Generic.List[Ev2]'
+    $segs = New-Object 'System.Collections.Generic.List[Seg2]'
     $nRows = 0; [double]$tFirst = 0; [double]$tLast = 0
     $nTgt = 0; $nStep = 0; $nCur = 0; $tgtDist = $null; $curDist = $null
 
     [Parse2]::Run($srcPath, $encInfo.EncObj, $dataStart, $delimCh, $cTime, $cTgt, $cStep, $cCur, $fi.Name,
-        $evs, [ref]$nRows, [ref]$tFirst, [ref]$tLast, [ref]$nTgt, [ref]$nStep, [ref]$nCur, [ref]$tgtDist, [ref]$curDist)
+        $evs, $segs, [ref]$nRows, [ref]$tFirst, [ref]$tLast, [ref]$nTgt, [ref]$nStep, [ref]$nCur, [ref]$tgtDist, [ref]$curDist)
 
     $tgtTxt = if ($null -ne $tgtDist) { (($tgtDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$tgtDist[$_] }) -join '  ' } else { '' }
     $curTxt = if ($null -ne $curDist) { (($curDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$curDist[$_] }) -join '  ' } else { '' }
@@ -779,39 +812,19 @@ foreach ($fp in $files) {
     Write-Log ('  当前档取值: ' + $curTxt)
 
     foreach ($e in $evs) { [void]$allEvents.Add($e) }
+    foreach ($sg in $segs) { [void]$allSegs.Add($sg) }
     [void]$fileInfo.Add(@{ Name = $fi.Name; Rows = $nRows; T0 = $tFirst; T1 = $tLast; Enc = $encInfo.Enc })
 }
 
 # ============================================================================
-#  统计：按档位切换分组，汇总 5 段的 次数/平均/最大/最小
-# ============================================================================
-$StatNames = @(3,4,5,6,7)
-$stat = @{}
-$allDur = @{}
-foreach ($vn in $StatNames) { $allDur[$vn] = New-Object System.Collections.ArrayList }
-foreach ($e in $allEvents) {
-    $key = (Get-GearName2 $e.FromG) + '→' + (Get-GearName2 $e.ToG)
-    if (-not $stat.ContainsKey($key)) {
-        $m = @{}
-        foreach ($vn in $StatNames) { $m[$vn] = New-Object System.Collections.ArrayList }
-        $stat[$key] = $m
-    }
-    foreach ($vn in $StatNames) {
-        $dv = 0.0
-        if ($null -ne $e.StepDur -and $e.StepDur.ContainsKey($vn)) { $dv = [double]$e.StepDur[$vn] * 1000.0 }
-        if ($dv -gt 0) { [void]$stat[$key][$vn].Add($dv); [void]$allDur[$vn].Add($dv) }
-    }
-}
-
-# ============================================================================
-#  写 xlsx（4 个 sheet：换挡事件 / 分段统计 / 信号定义 / 文件清单）
+#  写 xlsx（4 个 sheet：换挡事件 / 状态分段 / 信号定义 / 文件清单）
 # ============================================================================
 Enter-Phase 'WRITE'
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '分段统计', '信号定义', '文件清单')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '状态分段', '信号定义', '文件清单')
 $sheetNo = 1
 
-$sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(8,14,13,13,10,14,26,10,10,10,10,10)
-Add-SheetRow -Sheet $sh1 -Bold $true -Values @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','步骤序列','降扭(ms)','摘档(ms)','调速(ms)','进档(ms)','升扭(ms)')
+$sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6,14,12,12,10,12,30,10,10,10,10,10,7,30)
+Add-SheetRow -Sheet $sh1 -Bold $true -Values @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','步骤序列','降扭(ms)','摘档(ms)','调速(ms)','进档(ms)','升扭(ms)','重试','重复时刻')
 $sheetNo++
 $idx = 0
 foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
@@ -830,33 +843,31 @@ foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
         [int]$idx, [string]$e.File,
         [double][math]::Round([double]$e.T0, 6), [double][math]::Round([double]$e.T1, 6),
         [double][math]::Round($dur, 1), $pair, $seq,
-        [double][math]::Round($d3, 1), [double][math]::Round($d4, 1), [double][math]::Round($d5, 1),
-        [double][math]::Round($d6, 1), [double][math]::Round($d7, 1)
+        $(if ($d3 -gt 0) { [double][math]::Round($d3, 1) } else { '/' }),
+        $(if ($d4 -gt 0) { [double][math]::Round($d4, 1) } else { '/' }),
+        $(if ($d5 -gt 0) { [double][math]::Round($d5, 1) } else { '/' }),
+        $(if ($d6 -gt 0) { [double][math]::Round($d6, 1) } else { '/' }),
+        $(if ($d7 -gt 0) { [double][math]::Round($d7, 1) } else { '/' }),
+        $(if ($e.Retry) { 'Y' } else { 'N' }),
+        $(if ($e.Retry -and $e.RetryAt.Count -gt 0) { ($e.RetryAt -join ', ') } else { '' })
     )
 }
 Close-SheetXml -Sheet $sh1
 
-$shS = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(18,8,11,11,11,11,11,11,11,11,11,11)
-Add-SheetRow -Sheet $shS -Bold $true -Values @('档位切换','次数','降扭平均','降扭最大','摘档平均','摘档最大','调速平均','调速最大','进档平均','进档最大','升扭平均','升扭最大')
+$shS = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(8,16,12,12,11,8,12,10,10)
+Add-SheetRow -Sheet $shS -Bold $true -Values @('桥','文件','起始(s)','结束(s)','持续(ms)','状态值','含义','当前档','目标档')
 $sheetNo++
-foreach ($k in ($stat.Keys | Sort-Object)) {
-    $vals = New-Object System.Collections.ArrayList
-    [void]$vals.Add($k)
-    $cnt = 0
-    foreach ($vn in $StatNames) { if ($stat[$k][$vn].Count -gt 0) { $cnt = [math]::Max($cnt, 1) } }
-    $nEv = 0
-    foreach ($e2 in $allEvents) { if (((Get-GearName2 $e2.FromG) + '→' + (Get-GearName2 $e2.ToG)) -eq $k) { $nEv++ } }
-    [void]$vals.Add([int]$nEv)
-    foreach ($vn in @(3,4,5,6,7)) {
-        $arr = $stat[$k][$vn]
-        if ($arr.Count -eq 0) { [void]$vals.Add(''); [void]$vals.Add('') }
-        else {
-            $avg = ($arr | Measure-Object -Average).Average
-            $mx = ($arr | Measure-Object -Maximum).Maximum
-            [void]$vals.Add([double][math]::Round($avg,1)); [void]$vals.Add([double][math]::Round($mx,1))
-        }
-    }
-    Add-SheetRow -Sheet $shS -Bold $false -Values $vals.ToArray()
+foreach ($sg in ($allSegs | Sort-Object { [double]$_.T0 })) {
+    $d = ([double]$sg.T1 - [double]$sg.T0) * 1000.0
+    if ($d -lt 0) { $d = 0 }
+    Add-SheetRow -Sheet $shS -Bold $false -Values @(
+        '中桥', [string]$sg.File,
+        [double][math]::Round([double]$sg.T0, 6), [double][math]::Round([double]$sg.T1, 6),
+        [double][math]::Round($d, 1), [int]$sg.Val,
+        (Get-StepName $sg.Val),
+        $(if ($sg.Gear -ne [int]::MinValue) { Get-GearName2 $sg.Gear } else { '/' }),
+        $(if ($sg.Tgt  -ne [int]::MinValue) { Get-GearName2 $sg.Tgt }  else { '/' })
+    )
 }
 Close-SheetXml -Sheet $shS
 
