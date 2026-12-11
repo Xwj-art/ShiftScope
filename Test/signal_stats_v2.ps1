@@ -28,6 +28,9 @@ param(
 
 $script:Ver = '2026-12-11.v2'
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 必须显式加载压缩程序集（PowerShell 7 内置，会静默失败）
+try { Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue } catch { }
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936) } catch { }
 $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
 $utf8Bom = New-Object System.Text.UTF8Encoding -ArgumentList $true
@@ -700,7 +703,10 @@ $script:LogPath = $LogFile
 try { [System.IO.File]::WriteAllText($script:LogPath, '', $utf8NoBom) } catch { }
 
 Enter-Phase 'INIT'
-Write-Log ('ShiftScope V2  ' + $script:Ver)
+Write-Log ('ShiftScope V2  ' + $script:Ver + '   PowerShell ' + $PSVersionTable.PSVersion.ToString())
+# 运行环境自检（5.1 与 7 的差异最容易在这里踩坑）
+if (-not ('System.IO.Compression.ZipArchive' -as [type])) { Fail '缺少 System.IO.Compression，无法写 xlsx' }
+if (-not ('System.IO.Compression.ZipFile' -as [type])) { Fail '缺少 System.IO.Compression.FileSystem，无法写 xlsx' }
 $cfgPath = if ($ConfigFile -ne '') { $ConfigFile } else { Join-Path $PSScriptRoot 'config.txt' }
 Read-Config $cfgPath
 
