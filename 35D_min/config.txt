@@ -1,0 +1,46 @@
+﻿# ============================================================
+#  35D 配置（纯文本：键 = 值）
+#   · 改错了只影响那一行，不会导致整个配置失效
+#   · 本文件缺失也没关系，脚本内置同样的默认值
+# ============================================================
+
+# ---- 时间阈值 ----
+EventGap   = 0.5      # 状态回零持续多久算一次换挡结束（仅用于双轨对账）
+StatePad   = 0.2      # 事件窗口前后缓冲（秒）
+MinShiftMs = 30       # 短于此值视为过短事件
+MinPhaseMs = 20       # 阶段短于此值判为数据错误
+
+# ---- 当前档：原始值 = 档序号（0=空档 1=1档 2=2档 …）----
+CurrMap.-1 = 1        # -1 与 1 同为 1 档，只是行车方向不同
+CurrMap.0  = 0
+CurrMap.1  = 1
+CurrMap.2  = 2
+
+# ---- 目标档映射（两套编码都兼容）----
+# ① 实测编码（2026-12-10 确认，当前数据在用）
+#      0 = 空档   120 = 1档   119 = 2档   98 = 倒档(视为1档)
+# ② DBC VTAB 编码（另一套软件/车型，可能是同一信号的不同标定）
+#      125(0x7D)=空档  223(0xDF)=倒档  245(0xF5)=D1  244(0xF4)=D2
+#      243(0xF3)=D3  242(0xF2)=D4  241(0xF1)=D5  240(0xF0)=D6  254(0xFE)=Error
+# 3 档及以上在 35D 不存在，映射了也不会用到；Error 不映射（会进"未定义"报告）
+ReqdMap.0   = 0
+ReqdMap.120 = 1
+ReqdMap.119 = 2
+ReqdMap.98  = 1
+ReqdMap.125 = 0
+ReqdMap.223 = 1
+ReqdMap.245 = 1
+ReqdMap.244 = 2
+
+# ---- 显示名覆盖（不填则用档序号对应的名字）----
+Name.98 = 1档(倒)
+Name.-1 = 1档(倒)
+
+# ---- 列名关键字（子串匹配，忽略大小写）----
+ColTime   = Time
+ColStateM = TCU1_GSEQva_e_GearShiftStat
+ColStateR = TCU2_GSEQva_e_GearShiftStat
+ColReqdM  = TC1_T1_TrsmReqdGr,TCU1_T1_TrsmReqdGr
+ColReqdR  = TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr
+ColCurrM  = ETC2_T1_TrsmCurrGr
+ColCurrR  = ETC2_T2_TrsmCurrGr

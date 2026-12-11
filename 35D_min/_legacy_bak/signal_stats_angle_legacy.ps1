@@ -39,7 +39,7 @@ param(
     [double]$AngleMinRange = 20,
     [double]$AngleSwingPct = 15,
     [double]$AngleMinSharePct = 1,
-    [string]$AuxSignals = 'Angle,TotVehDst,里程,DrumPos,ActDrum',
+    [string]$AuxSignals = 'Angle,TotVehDst,里程,DrumPos,ActDrum,MotActSpd,MotActTrq,TrsmOutpSftSpd',
     [switch]$NoAbsValues,
     [double]$AngleSettleEps = 0.1,
     [int]$AngleSettleStable = 2,
@@ -184,6 +184,11 @@ public class CsvSeg
     public int RowCount = 0;
     public int Skipped = 0;
     public int NonMono = 0;
+    public int SkipLen = 0;      // 行尾缺列（已补空，不丢弃）
+    public int SkipTime = 0;     // 时间列解析失败
+    public int SkipSig = 0;      // 本行所有信号列都没有值
+    public int BlankSig = 0;     // 信号单元格非数字（空/NaN/-）
+    public string SampleLine = "";
     public double T0 = 0.0;
     public double TLast = 0.0;
     public double MedianDt = 0.0;
@@ -211,6 +216,8 @@ public class CsvSeg
     private double[] _cur;
     private double[] _curStart;
     private double[] _v;
+    private bool[] _ok;
+    private bool[] _seen;
     private bool _first = false;
     private double _lastT = 0.0;
     private double _lastDt = 0.0;
@@ -366,16 +373,27 @@ public class CsvSeg
                 _cur = new double[nsig];
                 _curStart = new double[nsig];
                 _v = new double[nsig];
+                _ok = new bool[nsig];
+                _seen = new bool[nsig];
 
                 if (!hasHeader) { Feed(line, delim); }
                 while ((line = sr.ReadLine()) != null) { Feed(line, delim); }
             }
 
-            if (RowCount == 0) { Error = "没有解析到任何有效数据行"; return false; }
+            if (RowCount == 0)
+            {
+                Error = "没有解析到任何有效数据行"
+                      + "（列数=" + ColCount + "  分隔符=[" + Delimiter + "]  时间列=" + (TimeCol + 1) + "）"
+                      + "  诊断: 时间列失败=" + SkipTime + " 行无信号值=" + SkipSig
+                      + " 行尾缺列=" + SkipLen + " 非数字单元=" + BlankSig
+                      + "  首行样本=[" + SampleLine + "]";
+                return false;
+            }
 
             double endT = TLast + _lastDt;
             for (int k = 0; k < SigCols.Length; k++)
             {
+                if (!_seen[k]) continue;
                 _ss[k].Add(_curStart[k]);
                 _se[k].Add(endT);
                 _sv[k].Add(_cur[k]);
@@ -395,15 +413,26 @@ public class CsvSeg
 
     private void Feed(string line, char delim)
     {
+        if (SampleLine.Length == 0) { SampleLine = (line.Length > 300) ? line.Substring(0, 300) : line; }
+
         string[] tok = line.Split(delim);
-        if (tok.Length < ColCount) { Skipped++; return; }
+        // 行尾缺列：补空，不整行丢弃（CANoe 导出常在行尾省略空列）
+        if (tok.Length < ColCount)
+        {
+            string[] pad = new string[ColCount];
+            for (int i = 0; i < ColCount; i++) pad[i] = (i < tok.Length) ? tok[i] : "";
+            tok = pad;
+            SkipLen++;
+        }
+
         double t;
-        if (!TryNum(tok[TimeCol], out t)) { Skipped++; return; }
+        if (!TryNum(tok[TimeCol], out t)) { SkipTime++; Skipped++; return; }
         t = t * UnitToSec;
 
         // 辅助列宽松解析：失败不影响该行参与分段
         for (int a = 0; a < AuxCols.Length; a++)
         {
+            if (AuxCols[a] >= tok.Length) continue;
             double av;
             if (TryNum(tok[AuxCols[a]], out av))
             {
@@ -415,18 +444,38 @@ public class CsvSeg
             }
         }
 
+        // 信号列：空单元 / 非数字 视为"本行该信号无新值"，不再整行作废
+        // （多信号来自不同报文、采样率不同时，CANoe 会留空）
+        int okCount = 0;
         for (int k = 0; k < SigCols.Length; k++)
         {
-            if (!TryNum(tok[SigCols[k]], out _v[k])) { Skipped++; return; }
-            if (AbsValues) _v[k] = Math.Abs(_v[k]);
+            _ok[k] = false;
+            if (SigCols[k] >= tok.Length) continue;
+            string cell = tok[SigCols[k]];
+            if (cell == null) continue;
+            cell = cell.Trim();
+            if (cell.Length == 0) continue;
+            double dv;
+            if (!TryNum(cell, out dv)) { BlankSig++; continue; }
+            if (AbsValues) dv = Math.Abs(dv);
+            _v[k] = dv;
+            _ok[k] = true;
+            okCount++;
         }
+        if (okCount == 0) { SkipSig++; Skipped++; return; }
 
         if (!_first)
         {
             _first = true;
             T0 = t;
             _lastT = t;
-            for (int k = 0; k < SigCols.Length; k++) { _cur[k] = _v[k]; _curStart[k] = t; }
+            for (int k = 0; k < SigCols.Length; k++)
+            {
+                if (!_ok[k]) continue;
+                _cur[k] = _v[k];
+                _curStart[k] = t;
+                _seen[k] = true;
+            }
             RowCount = 1;
             return;
         }
@@ -450,6 +499,14 @@ public class CsvSeg
         _lastDt = d;
         for (int k = 0; k < SigCols.Length; k++)
         {
+            if (!_ok[k]) continue;                       // 本行无该信号新值
+            if (!_seen[k])                               // 该信号首次拿到值
+            {
+                _cur[k] = _v[k];
+                _curStart[k] = t;
+                _seen[k] = true;
+                continue;
+            }
             if (_v[k] != _cur[k])
             {
                 _ss[k].Add(_curStart[k]);
@@ -2005,6 +2062,7 @@ if ($MinDuration -gt 0) { $seg.ApplyMinDuration($MinDuration) }
 $sigCount = $seg.SignalCount()
 Write-Log ('分段完成: 列数=' + $seg.ColCount + ' 信号数=' + $sigCount + ' 时间列=' + ($seg.TimeCol + 1) +
            ' 采样点=' + $seg.RowCount + ' 跳过=' + $seg.Skipped + ' 乱序=' + $seg.NonMono +
+           ' | 诊断 行尾缺列=' + $seg.SkipLen + ' 坏时间=' + $seg.SkipTime + ' 无信号值=' + $seg.SkipSig + ' 非数字单元=' + $seg.BlankSig +
            ' 编码=' + $seg.EncodingName + ' 分隔符=' + $seg.Delimiter + ' 耗时=' + [math]::Round($swSeg.Elapsed.TotalSeconds, 2) + 's')
 Write-Log ('时间范围: ' + $seg.T0 + ' ~ ' + $seg.TLast + ' s   中位采样间隔=' + [math]::Round($seg.MedianDt * 1000, 3) + ' ms')
 Write-Log ('时间缺口: 数量=' + $seg.GapCount + ' 最大=' + [math]::Round($seg.MaxGap, 3) + 's 累计=' + [math]::Round($seg.GapTotal, 1) + 's (阈值 ' + $GapThreshold + 's)')
@@ -2063,6 +2121,7 @@ if ($MinDuration -gt 0) { $seg.ApplyMinDuration($MinDuration) }
 $sigCount = $seg.SignalCount()
 Write-Log ('分段完成: 列数=' + $seg.ColCount + ' 信号数=' + $sigCount + ' 时间列=' + ($seg.TimeCol + 1) +
            ' 采样点=' + $seg.RowCount + ' 跳过=' + $seg.Skipped + ' 乱序=' + $seg.NonMono +
+           ' | 诊断 行尾缺列=' + $seg.SkipLen + ' 坏时间=' + $seg.SkipTime + ' 无信号值=' + $seg.SkipSig + ' 非数字单元=' + $seg.BlankSig +
            ' 编码=' + $seg.EncodingName + ' 分隔符=' + $seg.Delimiter + ' 耗时=' + [math]::Round($swSeg.Elapsed.TotalSeconds, 2) + 's')
 Write-Log ('时间范围: ' + $seg.T0 + ' ~ ' + $seg.TLast + ' s   中位采样间隔=' + [math]::Round($seg.MedianDt * 1000, 3) + ' ms')
 Write-Log ('时间缺口: 数量=' + $seg.GapCount + ' 最大=' + [math]::Round($seg.MaxGap, 3) + 's 累计=' + [math]::Round($seg.GapTotal, 1) + 's (阈值 ' + $GapThreshold + 's)')
