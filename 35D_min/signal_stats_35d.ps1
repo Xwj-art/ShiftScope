@@ -934,11 +934,11 @@ $Cfg = @{
     MinPhaseMs  = 20
     ColTime     = 'Time'
     ColStateM   = 'TCU1_GSEQva_e_GearShiftStat'
-    ColStateR   = 'TCU2_GSEQva_e_GearShiftStat'
+    ColStateR   = 'TCU2_GSEQva_e_GearShiftStat,TCU2_GSEQ'
     ColReqdM    = 'TC1_T1_TrsmReqdGr,TCU1_T1_TrsmReqdGr'
-    ColReqdR    = 'TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr'
+    ColReqdR    = 'TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr,TC2_T2_TrsmReqdGr,TCU2_T2_TrsmReqdGr'
     ColCurrM    = 'ETC2_T1_TrsmCurrGr'
-    ColCurrR    = 'ETC2_T2_TrsmCurrGr'
+    ColCurrR    = 'ETC2_T2_TrsmCurrGr,ETC2_TCU2_T2_TrsmCurrGr'
     CurrMap     = @{ '-1' = 1; '0' = 0; '1' = 1; '2' = 2 }   # 键统一为十进制整数文本
     # 两套编码都兼容：实测(0/120/119/98) + DBC VTAB(125/223/245/244)
     ReqdMap     = @{ '0' = 0; '120' = 1; '119' = 2; '98' = 1; '125' = 0; '223' = 1; '245' = 1; '244' = 2 }
@@ -1753,6 +1753,14 @@ foreach ($fp in $files) {
     foreach ($rl in $roles) {
         if ([int]$rl[1] -lt 0) {
             $kw = [string]$rl[2]
+            $near = @()
+            for ($cj = 0; $cj -lt $colCount; $cj++) {
+                $hn2 = ([string]$header[$cj]).Trim()
+                foreach ($pat in @('TrsmReqdGr','TrsmCurrGr','GearShiftStat','Trsm')) {
+                    if ($hn2.IndexOf($pat, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $near += ('[' + ($cj + 1) + '] ' + $hn2); break }
+                }
+            }
+            if ($near.Count -gt 0) { Write-Log ('    近似列名: ' + (($near | Select-Object -Unique) -join '  ||  ')) 'WARN' }
             $codes = (($kw.ToCharArray() | ForEach-Object { [int]$_ }) -join ',')
             Write-Log ('  ! ' + $rl[0] + ' 未找到列（关键字=[' + $kw + '] 长度=' + $kw.Length + ' 字符码=' + $codes + '）—— 请检查 config.txt 的列名') 'WARN'
             continue

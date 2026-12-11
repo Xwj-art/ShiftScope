@@ -39,8 +39,8 @@ Name.-1 = 1档(倒)
 # ---- 列名关键字（子串匹配，忽略大小写）----
 ColTime   = Time
 ColStateM = TCU1_GSEQva_e_GearShiftStat
-ColStateR = TCU2_GSEQva_e_GearShiftStat
+ColStateR = TCU2_GSEQva_e_GearShiftStat,TCU2_GSEQ
 ColReqdM  = TC1_T1_TrsmReqdGr,TCU1_T1_TrsmReqdGr
-ColReqdR  = TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr
+ColReqdR  = TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr,TC2_T2_TrsmReqdGr,TCU2_T2_TrsmReqdGr
 ColCurrM  = ETC2_T1_TrsmCurrGr
-ColCurrR  = ETC2_T2_TrsmCurrGr
+ColCurrR  = ETC2_T2_TrsmCurrGr,ETC2_TCU2_T2_TrsmCurrGr
