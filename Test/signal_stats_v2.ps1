@@ -517,6 +517,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
+public class As2 {
+    public string Name; public bool Ok; public string Detail;
+    public As2(string n, bool o, string d) { Name = n; Ok = o; Detail = d; }
+}
+
 public class Seg2 {
     public string File;
     public int Val;
@@ -569,7 +574,7 @@ public static class Parse2 {
 
     public static void Run(string path, Encoding enc, int skip, char delim,
         int cTime, int cTgt, int cStep, int cCur, string fileName,
-        List<Ev2> events, List<Seg2> segments,
+        List<Ev2> events, List<Seg2> segments, List<As2> asserts,
         out int nRows, out double tFirst, out double tLast,
         out int nTgt, out int nStep, out int nCur,
         out Dictionary<int,int> tgtDist, out Dictionary<int,int> curDist)
@@ -613,7 +618,10 @@ public static class Parse2 {
                         if (fromGear == int.MinValue) fromGear = gear;   // 文件起始档位
                     }
                 }
-                if (tgt != int.MinValue)  { nTgt++;  if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++; if (Stable(tgt)) lastTgt = tgt; }
+                if (tgt != int.MinValue) {
+                    nTgt++; if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++;
+                    if (Stable(tgt)) { lastTgt = tgt; if (ev != null) ev.ToG = tgt; }
+                }
                 if (step != int.MinValue) { curStep = step;  nStep++; }
 
                 if (curStep == int.MinValue) { lastTs = ts; continue; }
@@ -654,6 +662,20 @@ public static class Parse2 {
             }
         }
         if (seg != null) { seg.T1 = lastTs; segments.Add(seg); }
+        // ---- 断言：档位初始化与事件档位 ----
+        asserts.Add(new As2("A1 文件有数据行", nRows > 0, "行=" + nRows));
+        asserts.Add(new As2("A2 初始当前档已确定", fromGear != int.MinValue || lastGear != int.MinValue,
+            "fromGear=" + (fromGear == int.MinValue ? "未确定" : fromGear.ToString())));
+        asserts.Add(new As2("A3 目标档读到稳定值", lastTgt != int.MinValue,
+            "lastTgt=" + (lastTgt == int.MinValue ? "未确定" : lastTgt.ToString())));
+        int badTo = 0; int sameGear = 0; string ex = "";
+        foreach (var e in events) {
+            if (!Stable(e.ToG)) badTo++;
+            if (e.FromG == e.ToG) { sameGear++; if (ex == "") ex = "T0=" + e.T0.ToString("0.###") + " " + e.FromG + "→" + e.ToG; }
+        }
+        asserts.Add(new As2("A4 事件目标档均为稳定档", badTo == 0, "异常=" + badTo + "/" + events.Count));
+        asserts.Add(new As2("A5 事件起止档位不相同", sameGear == 0,
+            "相同档位事件=" + sameGear + "/" + events.Count + (ex == "" ? "" : "  例:" + ex)));
         if (ev != null) {
             if (stepOfEv >= 3 && stepOfEv <= 7) AddDur(ev, stepOfEv, lastTs - stepStart);
             ev.T1 = lastTs;
@@ -799,11 +821,12 @@ foreach ($fp in $files) {
 
     $evs = New-Object 'System.Collections.Generic.List[Ev2]'
     $segs = New-Object 'System.Collections.Generic.List[Seg2]'
+    $asr = New-Object 'System.Collections.Generic.List[As2]'
     $nRows = 0; [double]$tFirst = 0; [double]$tLast = 0
     $nTgt = 0; $nStep = 0; $nCur = 0; $tgtDist = $null; $curDist = $null
 
     [Parse2]::Run($srcPath, $encInfo.EncObj, $dataStart, $delimCh, $cTime, $cTgt, $cStep, $cCur, $fi.Name,
-        $evs, $segs, [ref]$nRows, [ref]$tFirst, [ref]$tLast, [ref]$nTgt, [ref]$nStep, [ref]$nCur, [ref]$tgtDist, [ref]$curDist)
+        $evs, $segs, $asr, [ref]$nRows, [ref]$tFirst, [ref]$tLast, [ref]$nTgt, [ref]$nStep, [ref]$nCur, [ref]$tgtDist, [ref]$curDist)
 
     $tgtTxt = if ($null -ne $tgtDist) { (($tgtDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$tgtDist[$_] }) -join '  ' } else { '' }
     $curTxt = if ($null -ne $curDist) { (($curDist.Keys | Sort-Object) | ForEach-Object { [string]$_ + '×' + [string]$curDist[$_] }) -join '  ' } else { '' }
@@ -813,6 +836,10 @@ foreach ($fp in $files) {
 
     foreach ($e in $evs) { [void]$allEvents.Add($e) }
     foreach ($sg in $segs) { [void]$allSegs.Add($sg) }
+    foreach ($a in $asr) {
+        $lvl = if ($a.Ok) { 'INFO' } else { 'WARN' }
+        Write-Log ('  [断言' + $(if ($a.Ok) { 'PASS' } else { 'FAIL' }) + '] ' + $a.Name + '  (' + $a.Detail + ')') $lvl
+    }
     [void]$fileInfo.Add(@{ Name = $fi.Name; Rows = $nRows; T0 = $tFirst; T1 = $tLast; Enc = $encInfo.Enc })
 }
 
@@ -823,8 +850,8 @@ Enter-Phase 'WRITE'
 $pkg = New-Book -Path $OutFile -Names @('换挡事件', '状态分段', '信号定义', '文件清单')
 $sheetNo = 1
 
-$sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6,14,12,12,10,12,30,10,10,10,10,10,7,30)
-Add-SheetRow -Sheet $sh1 -Bold $true -Values @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','步骤序列','降扭(ms)','摘档(ms)','调速(ms)','进档(ms)','升扭(ms)','重试','重复时刻')
+$sh1 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6,14,12,12,10,12,30,10,10,10,10,10,34)
+Add-SheetRow -Sheet $sh1 -Bold $true -Values @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','步骤序列','降扭(ms)','摘档(ms)','调速(ms)','进档(ms)','升扭(ms)','是否重复')
 $sheetNo++
 $idx = 0
 foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
@@ -848,8 +875,12 @@ foreach ($e in ($allEvents | Sort-Object { [double]$_.T0 })) {
         $(if ($d5 -gt 0) { [double][math]::Round($d5, 1) } else { '/' }),
         $(if ($d6 -gt 0) { [double][math]::Round($d6, 1) } else { '/' }),
         $(if ($d7 -gt 0) { [double][math]::Round($d7, 1) } else { '/' }),
-        $(if ($e.Retry) { 'Y' } else { 'N' }),
-        $(if ($e.Retry -and $e.RetryAt.Count -gt 0) { ($e.RetryAt -join ', ') } else { '' })
+        $(if ($e.Retry -and $e.RetryAt.Count -gt 0) {
+            (($e.RetryAt | ForEach-Object {
+                $pp = ([string]$_).Split('@')
+                (Get-StepName ([int]$pp[0])) + '@' + $pp[1]
+            }) -join ', ')
+        } else { 'N' })
     )
 }
 Close-SheetXml -Sheet $sh1
