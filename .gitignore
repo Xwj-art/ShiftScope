@@ -14,3 +14,9 @@ Thumbs.db
 __pycache__/
 *.pyc
 *.tmp
+
+# 本地备份（不纳入版本库）
+脚本备份/
+
+# 输出产物
+*.xlsx
