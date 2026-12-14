@@ -34,7 +34,7 @@ param(
     [switch]$KillExcel
 )
 
-$script:SigStatsVer = '2026-12-10.1655'
+$script:SigStatsVer = '2026-12-14.1140'
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936) } catch { }
 $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
@@ -187,6 +187,7 @@ public class Ev35 {
     public string File; public double T0, T1;
     public int FromG, ToG; public bool Done;
     public string FromName = "", ToName = "";
+    public string FromRaw = "", ToRaw = "";   // 原始归一值（98/-1 表示倒档）
     public List<int> CurSeen = new List<int>();
     // 状态驱动：本事件内各阶段（按出现顺序）及其累计时长
     public List<string> SeqVals = new List<string>();
@@ -200,6 +201,10 @@ public class Side35 {
     public string CurPrevS = "", ReqdPrevS = "";
     public int CurPrevOrd = int.MinValue, ReqdPrevOrd = int.MinValue;   // 档序号（-1/0/1/2...）
     public int ReqdPrevOrdLast = int.MinValue;                          // 仅用于调试追踪
+    public int ReqdPrev2Ord = int.MinValue;                             // 变化前的目标档
+    public int FromChainOrd = int.MinValue;                             // 链式起点档（首次用当前档信号初始化）
+    public string FromChainRaw = "";                                    // 链式起点档原始值
+    public int PendToOrd = int.MinValue; public string PendToRaw = "";   // 目标档已变，等待状态开始
     public Ev35 Ev;
     // 状态驱动的换挡检测
     public bool EvActive; public double EvT0; public string EvFromS = "", EvToS = "";
@@ -209,6 +214,7 @@ public class Side35 {
     public int EvToOrd = int.MinValue;   // 本事件的目标档序号（用于检测目标档变化）
     public double EvEndTs = 0.0;         // 状态回到 0 的时刻（事件结束时间）
     public string EvLastPhaseVal = "";   // 上一个已结算的阶段（空档补时用）
+    public string EvFromRaw = "", EvToRaw = "";
 }
 public class As35 {
     public string Name; public bool Ok; public string Detail;
@@ -331,7 +337,7 @@ public static class Parse35 {
         out List<string> rqSamples, out List<string> cuSamples,
         out List<string> rowSamples, out Dictionary<int,int> csColNon, out Dictionary<int,int> csFieldHist,
         out List<string> trace, out List<As35> asserts,
-        List<int> rqArr, List<int> cuArr, List<string> speedStates)
+        List<int> rqArr, List<int> cuArr, List<string> speedStates, List<string> disStates)
     {
         int nScan = 0; int dbgC6 = 0; int dbgC7 = 0;
         int st1Raw = 0; int st1Nz = 0;      // ① 原始单元格
@@ -497,30 +503,20 @@ public static class Parse35 {
                         if (rqS.Length > 0) {
                             bool kk1;
                             int o1 = GearNo(rqS, reqdMap, reqdText, out kk1);
-                            if (o1 != int.MinValue) { t2.ReqdPrevOrd = o1; t2.ReqdPrevS = rqS; }
+                            if (o1 != int.MinValue) {
+                            if (t2.ReqdPrevOrd != int.MinValue && o1 != t2.ReqdPrevOrd) {
+                                t2.ReqdPrev2Ord = t2.ReqdPrevOrd;
+                                // 事件进行中收到的变化属于下一次请求，结束后按当时的目标档开新事件
+                                if (!t2.EvActive) { t2.PendToOrd = o1; t2.PendToRaw = rqS; }
+                            }
+                            t2.ReqdPrevOrd = o1; t2.ReqdPrevS = rqS;
+                        }
                         }
                         if (cuS.Length > 0) {
                             bool kk2;
                             int o2 = GearNo(cuS, currMap, currText, out kk2);
                             if (o2 != int.MinValue) { t2.CurPrevOrd = o2; t2.CurPrevS = cuS; }
                         }
-                    }
-
-                    // 换挡已结束(状态已回0)且目标档又变了 => 关闭当前事件，避免两次换挡被合并
-                    if (b == 0 && t2.EvActive && t2.EvZeroStart > 0
-                        && t2.ReqdPrevOrd != int.MinValue && t2.ReqdPrevOrd != t2.EvToOrd) {
-                        if (t2.EvPhases != null && t2.EvPhases.Count > 0) {
-                            evs[b].Add(new Ev35 {
-                                File = fileName, T0 = t2.EvT0, T1 = t2.EvEndTs,
-                                FromG = int.MinValue, ToG = int.MinValue,
-                                FromName = t2.EvFromS, ToName = t2.EvToS,
-                                Done = true, SeqVals = t2.EvSeq, Phases = t2.EvPhases,
-                                RawAtStart = (t2.EvRaw == null ? "" : t2.EvRaw)
-                            });
-                        }
-                        if (t2.EvToOrd != int.MinValue) { t2.CurPrevOrd = t2.EvToOrd; }
-                        t2.EvActive = false; t2.EvPhases = null; t2.EvSeq = null;
-                        t2.EvZeroStart = 0.0; t2.EvLastPhaseVal = "";
                     }
 
                     // 初始对齐：刚上电时 目标档 == 当前档（不会一上来就换挡）
@@ -531,6 +527,11 @@ public static class Parse35 {
                         trOrd++;
                         trace.Add("目标档序号变化 t=" + ts.ToString("0.###") + "  " + (t2.ReqdPrevOrdLast==int.MinValue?"(初值)":t2.ReqdPrevOrdLast.ToString()) + " -> " + t2.ReqdPrevOrd);
                         t2.ReqdPrevOrdLast = t2.ReqdPrevOrd;
+                    }
+                    // 链式起点档：只在第一次（还没开过事件）用当前档信号初始化
+                    if (!t2.EvActive && t2.FromChainOrd == int.MinValue && t2.CurPrevOrd != int.MinValue) {
+                        t2.FromChainOrd = t2.CurPrevOrd;
+                        t2.FromChainRaw = t2.CurPrevS;   // 仅在最初用一次当前档信号
                     }
                     // 供分段记录显示
                     string rqOrdS = (t2.ReqdPrevOrd == int.MinValue) ? "" : t2.ReqdPrevOrd.ToString();
@@ -552,18 +553,31 @@ public static class Parse35 {
                         }
                     }
 
-                    // ---- 换挡检测：状态 0 -> 非0 即开始；回 0 持续 > gap 即结束 ----
+                    // ---- 换挡检测：目标档变化挂起 -> 状态开始变化即开启 -> 终止状态走完即结束 ----
                     if (stS.Length == 0) continue;   // 本行没有状态上报，跳过事件推进
 
                     if (!t2.EvActive) {
                         if (stS != "0") {
-                            // 开始一次换挡：此刻取"最近一次"的当前档/目标档
+                            // 状态开始变化 => 正式开启事件
+                            //   终点档 = 目标档变化带来的新值（PendToOrd）；
+                            //   若没有挂起的目标变化（重试/异常），退回当前目标档
                             t2.EvActive = true;
                             t2.EvT0 = ts;
                             t2.EvEndTs = ts;
-                            t2.EvFromS = cuOrdS;
-                            t2.EvToS = rqOrdS;
-                            t2.EvToOrd = (t2.ReqdPrevOrd == int.MinValue) ? int.MinValue : t2.ReqdPrevOrd;
+                            if (t2.PendToOrd != int.MinValue) {
+                                t2.EvToOrd = t2.PendToOrd;
+                                t2.EvToS = t2.PendToOrd.ToString();
+                                t2.EvToRaw = t2.PendToRaw;
+                            } else {
+                                t2.EvToOrd = (t2.ReqdPrevOrd == int.MinValue) ? int.MinValue : t2.ReqdPrevOrd;
+                                t2.EvToS = rqOrdS;
+                                t2.EvToRaw = t2.ReqdPrevS;
+                            }
+                            t2.PendToOrd = int.MinValue; t2.PendToRaw = "";
+                            // 起点档 = 链式当前档（初始化时来自当前档信号，之后来自上次事件的目标档）
+                            t2.EvFromS = (t2.FromChainOrd != int.MinValue) ? t2.FromChainOrd.ToString()
+                                       : ((cuOrdS != "") ? cuOrdS : rqOrdS);
+                            t2.EvFromRaw = (t2.FromChainRaw != "") ? t2.FromChainRaw : t2.CurPrevS;
                             t2.EvPhases = new Dictionary<string,double>();
                             t2.EvSeq = new List<string>();
                             t2.EvZeroStart = 0.0;
@@ -571,6 +585,31 @@ public static class Parse35 {
                             t2.EvPhaseVal = stS;
                             t2.EvLastNonZero = ts;
                             t2.EvRaw = ln.Length > 200 ? ln.Substring(0, 200) : ln;
+                        }
+                    }
+
+                    if (t2.EvActive) {
+                        // 终止状态走完 => 换挡结束（不再依赖"状态回 0"）
+                        //   目标=空档：终止状态 = 摘档(22/23)
+                        //   目标=档位：终止状态 = 进档(12/13)
+                        bool isTerminal;
+                        if (t2.EvToOrd == 0) { isTerminal = (t2.EvPhaseVal == "22" || t2.EvPhaseVal == "23"); }
+                        else { isTerminal = (t2.EvPhaseVal == "12" || t2.EvPhaseVal == "13"); }
+                        if (isTerminal && stS != t2.EvPhaseVal && t2.EvPhases != null && t2.EvPhases.Count > 0) {
+                            AddPhase(t2, t2.EvPhaseVal, ts - t2.EvPhaseStart);
+                            evs[b].Add(new Ev35 {
+                                File = fileName, T0 = t2.EvT0, T1 = ts,
+                                FromG = int.MinValue, ToG = int.MinValue,
+                                FromName = t2.EvFromS, ToName = t2.EvToS,
+                                FromRaw = t2.EvFromRaw, ToRaw = t2.EvToRaw,
+                                Done = true, SeqVals = t2.EvSeq, Phases = t2.EvPhases,
+                                RawAtStart = (t2.EvRaw == null ? "" : t2.EvRaw)
+                            });
+                            // 事件结束：下一次的起点档 = 本次终点档（链式）
+                            if (t2.EvToOrd != int.MinValue) { t2.FromChainOrd = t2.EvToOrd; }
+                            t2.FromChainRaw = t2.EvToRaw;
+                            t2.EvActive = false; t2.EvPhases = null; t2.EvSeq = null;
+                            t2.EvZeroStart = 0.0; t2.EvLastPhaseVal = "";
                         }
                     }
 
@@ -611,6 +650,7 @@ public static class Parse35 {
                                         File = fileName, T0 = t2.EvT0, T1 = t2.EvEndTs,
                                         FromG = int.MinValue, ToG = int.MinValue,
                                         FromName = t2.EvFromS, ToName = t2.EvToS,
+                                        FromRaw = t2.EvFromRaw, ToRaw = t2.EvToRaw,
                                         Done = true, SeqVals = t2.EvSeq, Phases = t2.EvPhases,
                                         RawAtStart = (t2.EvRaw == null ? "" : t2.EvRaw)
                                     });
@@ -620,8 +660,9 @@ public static class Parse35 {
                                     if (t2.EvPhases != null) foreach (var kv in t2.EvPhases) pb.Append(kv.Key).Append("=").Append((kv.Value*1000).ToString("0.0")).Append("ms ");
                                     trace.Add("事件关闭 T0=" + t2.EvT0.ToString("0.###") + " T1=" + t2.EvEndTs.ToString("0.###") + " 阶段: " + pb.ToString());
                                 }
-                                // 事件结束：当前档 = 本次目标档（下一次事件的起点）
-                                if (t2.EvToOrd != int.MinValue) { t2.CurPrevOrd = t2.EvToOrd; }
+                                // 事件结束：下一次的起点档 = 本次终点档（链式）
+                                if (t2.EvToOrd != int.MinValue) { t2.FromChainOrd = t2.EvToOrd; }
+                                t2.FromChainRaw = t2.EvToRaw;
                                 t2.EvActive = false;
                                 t2.EvPhases = null; t2.EvSeq = null;
                                 t2.EvZeroStart = 0.0; t2.EvLastPhaseVal = "";
@@ -642,6 +683,7 @@ public static class Parse35 {
                     File = fileName, T0 = t2.EvT0, T1 = (t2.EvEndTs > 0 ? t2.EvEndTs : tLast),
                     FromG = int.MinValue, ToG = int.MinValue,
                     FromName = t2.EvFromS, ToName = t2.EvToS,
+                    FromRaw = t2.EvFromRaw, ToRaw = t2.EvToRaw,
                     Done = false, SeqVals = t2.EvSeq, Phases = t2.EvPhases
                 });
                 t2.EvActive = false;
@@ -1478,7 +1520,7 @@ $outDir = Split-Path -Parent $OutFile
 if ($outDir -ne '' -and -not (Test-Path -LiteralPath $outDir)) { Fail ('输出目录不存在: ' + $outDir) }
 
 Enter-Phase 'INIT'
-Write-Log ('脚本版本: ' + $script:SigStatsVer)
+Write-Log ('脚本版本: ' + $script:SigStatsVer + '   (终止状态结束 / 链式档位)')
 
 # ---- 残留 Excel 进程处理（会锁住数据文件，导致转写读到错误内容）----
 try {
@@ -1719,6 +1761,16 @@ foreach ($fp in $files) {
         param([string]$Key)
         if ([string]::IsNullOrWhiteSpace($Key)) { return -1 }
         $keys = @($Key -split '[,，;；]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        # ① 短名精确匹配（取最后一个 :: 之后的部分）
+        foreach ($k in $keys) {
+            for ($ci = 0; $ci -lt $colCount; $ci++) {
+                $hn = ([string]$header[$ci]).Trim()
+                $p2 = $hn.LastIndexOf('::')
+                if ($p2 -ge 0) { $hn = $hn.Substring($p2 + 2).Trim() }
+                if ([string]::Equals($hn, $k, [System.StringComparison]::OrdinalIgnoreCase)) { return $ci }
+            }
+        }
+        # ② 退回子串匹配
         foreach ($k in $keys) {
             for ($ci = 0; $ci -lt $colCount; $ci++) {
                 $hn = ([string]$header[$ci]).Trim()
@@ -1731,12 +1783,29 @@ foreach ($fp in $files) {
     $cTime = Find-Col 'Time'
     if ($cTime -lt 0) { $cTime = Find-Col 'time' }
     if ($cTime -lt 0) { $cTime = Find-Col 'Zeit' }
-    $cStM = Find-Col ([string]$Cfg.ColStateM)
-    $cStR = Find-Col ([string]$Cfg.ColStateR)
-    $cRqM = Find-Col ([string]$Cfg.ColReqdM)
-    $cRqR = Find-Col ([string]$Cfg.ColReqdR)
-    $cCuM = Find-Col ([string]$Cfg.ColCurrM)
-    $cCuR = Find-Col ([string]$Cfg.ColCurrR)
+    $DefCols = @{
+        ColStateM = 'TCU1_GSEQva_e_GearShiftStat'
+        ColStateR = 'TCU2_GSEQva_e_GearShiftStat,TCU2_GSEQ'
+        ColReqdM  = 'TC1_T1_TrsmReqdGr,TCU1_T1_TrsmReqdGr'
+        ColReqdR  = 'TC1_T2_TrsmReqdGr,TCU1_T2_TrsmReqdGr,TC2_T2_TrsmReqdGr,TCU2_T2_TrsmReqdGr'
+        ColCurrM  = 'ETC2_T1_TrsmCurrGr,ETC2_TCU1_T1_TrsmCurrGr'
+        ColCurrR  = 'ETC2_T2_TrsmCurrGr,ETC2_TCU2_T2_TrsmCurrGr'
+    }
+    function Find-Col-Default {
+        param([string]$CfgKey)
+        $v = Find-Col ([string]$script:Cfg[$CfgKey])
+        if ($v -lt 0 -and $DefCols.ContainsKey($CfgKey)) {
+            $v = Find-Col ([string]$DefCols[$CfgKey])
+            if ($v -ge 0) { Write-Log ('  ! 配置的 ' + $CfgKey + ' 未匹配到列，已改用内置默认值') 'WARN' }
+        }
+        return $v
+    }
+    $cStM = Find-Col-Default 'ColStateM'
+    $cStR = Find-Col-Default 'ColStateR'
+    $cRqM = Find-Col-Default 'ColReqdM'
+    $cRqR = Find-Col-Default 'ColReqdR'
+    $cCuM = Find-Col-Default 'ColCurrM'
+    $cCuR = Find-Col-Default 'ColCurrR'
 
     # 打印全部列（最多 30 列），便于核对表头
     Write-Log ('  全部列（共 ' + $colCount + ' 列）:')
@@ -1761,6 +1830,8 @@ foreach ($fp in $files) {
                 }
             }
             if ($near.Count -gt 0) { Write-Log ('    近似列名: ' + (($near | Select-Object -Unique) -join '  ||  ')) 'WARN' }
+            $toks = @($kw -split '[,，;；]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+            Write-Log ('    关键字分词: [' + ($toks -join '] [') + ']') 'WARN'
             $codes = (($kw.ToCharArray() | ForEach-Object { [int]$_ }) -join ',')
             Write-Log ('  ! ' + $rl[0] + ' 未找到列（关键字=[' + $kw + '] 长度=' + $kw.Length + ' 字符码=' + $codes + '）—— 请检查 config.txt 的列名') 'WARN'
             continue
@@ -1895,9 +1966,11 @@ foreach ($fp in $files) {
         $badRawOut = $null
 
         # 调速阶段对应的状态值（用于把空档间隙计入调速）
+        $disStates = New-Object 'System.Collections.Generic.List[string]'
         $speedStates = New-Object 'System.Collections.Generic.List[string]'
         foreach ($vk in $script:PhaseOf.Keys) {
             if ([int]$script:PhaseOf[$vk] -eq 3) { $speedStates.Add([string]$vk) }
+            if ([int]$script:PhaseOf[$vk] -eq 2) { $disStates.Add([string]$vk) }
         }
         Write-Log ('  调速状态值: [' + (($speedStates | ForEach-Object { $_ }) -join ',') + ']')
         Write-Log ('  调用参数: cTime=' + $cTime + ' cStM=' + $cStM + ' cStR=' + $cStR +
@@ -1914,7 +1987,7 @@ foreach ($fp in $files) {
             [ref]$rawRqM, [ref]$rawRqR, [ref]$rawCuM, [ref]$rawCuR,
             [ref]$rqDist, [ref]$cuDist, [ref]$rqSamples, [ref]$cuSamples, [ref]$rowSamples,
             [ref]$csColNon, [ref]$csFieldHist, [ref]$traceOut, [ref]$assertOut,
-            $null, $null, $speedStates)
+            $null, $null, $speedStates, $disStates)
 
         if ($nRows -gt 0 -and -not [double]::IsNaN($tFirst)) { $tFirst = [double]$tFirst } else { $tFirst = $null }
 
@@ -1937,8 +2010,17 @@ foreach ($fp in $files) {
             $fg = -999; $tg = -999
             if (-not [string]::IsNullOrWhiteSpace([string]$ev.FromName)) { $o = 0; if ([int]::TryParse([string]$ev.FromName, [ref]$o)) { $fg = $o } }
             if (-not [string]::IsNullOrWhiteSpace([string]$ev.ToName)) { $o2 = 0; if ([int]::TryParse([string]$ev.ToName, [ref]$o2)) { $tg = $o2 } }
-            $fn = ''; if ($fg -ne -999) { $fn = Get-GearName $fg } else { $fn = '?' }
-            $tn = ''; if ($tg -ne -999) { $tn = Get-GearName $tg } else { $tn = '?' }
+            $fn = ''
+            if (-not [string]::IsNullOrWhiteSpace([string]$ev.FromRaw)) {
+                $fn = Get-GearLabel ([string]$ev.FromRaw) 'Curr'
+                if ($fn -eq '') { $fn = Get-GearLabel ([string]$ev.FromRaw) 'Reqd' }
+            }
+            if ($fn -eq '' -and $fg -ne -999) { $fn = Get-GearName $fg }
+            if ($fn -eq '') { $fn = '?' }
+            $tn = ''
+            if (-not [string]::IsNullOrWhiteSpace([string]$ev.ToRaw)) { $tn = Get-GearLabel ([string]$ev.ToRaw) 'Reqd' }
+            if ($tn -eq '' -and $tg -ne -999) { $tn = Get-GearName $tg }
+            if ($tn -eq '') { $tn = '?' }
             # 时长 = 各阶段之和；结束时间 = 起始 + 时长，三者自洽
             $sumMs = 0.0
             foreach ($v2 in $pd.Values) { $sumMs += [double]$v2 }
