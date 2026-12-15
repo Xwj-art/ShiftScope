@@ -290,6 +290,7 @@ $Cfg = @{
     ColAdjust = 'ETC7_AdjustMotorSpeed'
     ColInGear = 'ETC7_InGearStatus'
     EventGap  = 0.5
+    MaxPhaseMs = 800
     GearMap   = @{
         '-1' = -1; '0' = 0; '1' = 1; '2' = 2
         '124' = -1; '125' = 0; '126' = 1; '127' = 2
@@ -327,6 +328,10 @@ if (Test-Path -LiteralPath $cfgPath) {
             $gv = 0.0
             if ([double]::TryParse($val, [ref]$gv) -and $gv -ge 0) { $Cfg.EventGap = $gv }
             else { $badCfg++; Write-Log ('  EventGap 无效，已忽略: ' + $val) 'WARN' }
+        } elseif ($key -eq 'MaxPhaseMs') {
+            $gv = 0.0
+            if ([double]::TryParse($val, [ref]$gv) -and $gv -gt 0) { $Cfg.MaxPhaseMs = $gv }
+            else { $badCfg++; Write-Log ('  MaxPhaseMs 无效，已忽略: ' + $val) 'WARN' }
         } else {
             $badCfg++
             Write-Log ('  未知配置项，已忽略: ' + $key) 'WARN'
@@ -1143,13 +1148,14 @@ function Write-CmpRow {
     $oList = New-Object System.Collections.ArrayList
     $aList = New-Object System.Collections.ArrayList
     $iList = New-Object System.Collections.ArrayList
+    $lim = [double]$Cfg.MaxPhaseMs
     foreach ($e in $Evs) {
-        if ($e.HasOut) { [void]$oList.Add([double]$e.POut) }
-        if ($e.HasAdj) { [void]$aList.Add([double]$e.PAdj) }
-        if ($e.HasIn)  { [void]$iList.Add([double]$e.PIn) }
+        if ($e.HasOut -and [double]$e.POut -le $lim) { [void]$oList.Add([double]$e.POut) }
+        if ($e.HasAdj -and [double]$e.PAdj -le $lim) { [void]$aList.Add([double]$e.PAdj) }
+        if ($e.HasIn  -and [double]$e.PIn  -le $lim) { [void]$iList.Add([double]$e.PIn)  }
     }
     $so = Get-Stat3 $oList; $sa = Get-Stat3 $aList; $si = Get-Stat3 $iList
-    $vals = @($Cls, $Lbl, [int]$Evs.Count)
+    $vals = @($Cls, $Lbl, [int]@($Evs).Count)
     $vals += $so; $vals += $sa; $vals += $si
     Add-SheetRow -Sheet $Sheet -Bold $false -Values $vals
 }
@@ -1168,7 +1174,8 @@ foreach ($ev in $evList) {
 foreach ($cls in @('绿控', 'merge')) {
     foreach ($lbl in @('1档→2档', '2档→1档')) {
         $k = $cls + '|' + $lbl
-        $lst = if ($cg.ContainsKey($k)) { $cg[$k].List } else { @() }
+        $lst = New-Object System.Collections.ArrayList
+        if ($cg.ContainsKey($k)) { $lst = $cg[$k].List }
         Write-CmpRow $sh2 $cls $lbl $lst
     }
 }
