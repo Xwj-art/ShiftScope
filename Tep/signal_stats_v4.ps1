@@ -2,7 +2,7 @@
 #  Tep / V4 换挡过程统计（空档、倒档、1档、2档之间的摘档/调速/进档时间）
 #  信号：ETC2_TargetGear / ETC2_CurrentGear / ETC7_OutGearStatus /
 #        ETC7_AdjustMotorSpeed / ETC7_InGearStatus
-#  用法：run.bat                        处理本目录全部 csv/asc/ascii/txt
+#  用法：run.bat                        处理本目录全部 csv/ascii/txt
 #        run.bat -InFile "D:\a.csv"    只处理一个文件
 #        run.bat -OutFile "D:\out.xlsx"
 # ============================================================================
@@ -13,13 +13,11 @@ param(
     [string]$ConfigFile = '',
     [switch]$NoProgress,
     [switch]$NoTranscribe,
-    [switch]$KillExcel,
-    [switch]$NoAscConvert
+    [switch]$KillExcel
 )
 
 $ErrorActionPreference = 'Stop'
 $script:Ver = '2026-12-15.v4'
-$script:TepNoAscConvert = [bool]$NoAscConvert
 $script:LogPath = ''
 $script:Phase = 'INIT'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -247,7 +245,7 @@ if ($InFile -ne '') { $files = @((Resolve-Path -LiteralPath $InFile).Path) }
 else {
     $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -ErrorAction SilentlyContinue |
         Where-Object {
-            $_.Name -match '\.(csv|ascii|asc|txt)$' -and
+            $_.Name -match '\.(csv|ascii|txt)$' -and
             $_.Name -notlike 'config*' -and
             $_.Name -notlike 'gear_map*' -and
             $_.Name -notlike 'value_map*' -and
@@ -875,45 +873,6 @@ public static class Core4 {
         return r;
     }
 }
-
-public static class AscConv {
-    // 把 ETAS ASCI 转为 6 列 CSV（Time + 5 个信号），供现有解析内核使用
-    public static int ToCsv(string ascPath, Encoding enc, string csvPath, Encoding outEnc, string[] keys) {
-        int rows = 0;
-        using (StreamReader sr = new StreamReader(ascPath, enc, true, 1048576))
-        using (StreamWriter sw = new StreamWriter(csvPath, false, outEnc, 1048576)) {
-            sw.WriteLine("Time," + string.Join(",", keys));
-            string line;
-            while ((line = sr.ReadLine()) != null) {
-                if (line.Length >= 2 && line[0] == '/' && line[1] == '/') { sw.WriteLine(line); continue; }
-                string[] tok = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (tok.Length < 3) continue;
-                double ts;
-                if (!double.TryParse(tok[0], NumberStyles.Float, CultureInfo.InvariantCulture, out ts)) continue;
-                string[] vals = new string[keys.Length];
-                bool any = false;
-                for (int k = 0; k < keys.Length; k++) {
-                    if (string.IsNullOrEmpty(keys[k])) continue;
-                    for (int j = 1; j < tok.Length; j++) {
-                        if (tok[j].IndexOf(keys[k], StringComparison.OrdinalIgnoreCase) >= 0) {
-                            for (int m = j + 1; m < tok.Length; m++) {
-                                double dv;
-                                if (double.TryParse(tok[m], NumberStyles.Float, CultureInfo.InvariantCulture, out dv)) { vals[k] = tok[m]; any = true; break; }
-                            }
-                            break;
-                        }
-                    }
-                }
-                if (!any) continue;
-                sw.Write(ts.ToString("0.000000", CultureInfo.InvariantCulture));
-                for (int k = 0; k < keys.Length; k++) { sw.Write(','); sw.Write(vals[k] == null ? "" : vals[k]); }
-                sw.WriteLine();
-                rows++;
-            }
-        }
-        return rows;
-    }
-}
 '@
 try { Add-Type -TypeDefinition $coreSrc -Language CSharp -ErrorAction Stop }
 catch { Fail ('C# 解析内核编译失败: ' + $_.Exception.Message) }
@@ -969,37 +928,6 @@ foreach ($fp in $files) {
     finally { $srHead.Close() }
     $hl = $headLines.ToArray()
     if ($hl.Length -lt 2) { Write-Log ('  跳过（行数不足）: ' + $fi.Name) 'WARN'; continue }
-
-    # ---- ASC 直接支持：ETAS ASCI 先转成 6 列 CSV（Time + 5 个信号）----
-    $isAsc = ($fi.Extension -match '^\.(asc|ascii)$')
-    if (-not $isAsc) {
-        foreach ($lh in $hl) {
-            if ($lh -match 'Begin Triggerblock' -or $lh -match '^date\s') { $isAsc = $true; break }
-        }
-    }
-    if ($isAsc -and -not $script:TepNoAscConvert) {
-        $tmpRoot2 = $env:TEMP
-        if ([string]::IsNullOrWhiteSpace($tmpRoot2)) { $tmpRoot2 = [System.IO.Path]::GetTempPath() }
-        if ([string]::IsNullOrWhiteSpace($tmpRoot2)) { $tmpRoot2 = $fi.DirectoryName }
-        $safeName2 = ($fi.BaseName -replace '[^\w\u4e00-\u9fa5]', '_') + '_' + [Guid]::NewGuid().ToString('N').Substring(0,6)
-        $ascCsv = Join-Path $tmpRoot2 ('tep_asc_' + $safeName2 + '.csv')
-        $k1 = ([string]$Cfg.ColTarget -split '[,，;；]')[0].Trim()
-        $k2 = ([string]$Cfg.ColCurrent -split '[,，;；]')[0].Trim()
-        $k3 = ([string]$Cfg.ColOutGear -split '[,，;；]')[0].Trim()
-        $k4 = ([string]$Cfg.ColAdjust -split '[,，;；]')[0].Trim()
-        $k5 = ([string]$Cfg.ColInGear -split '[,，;；]')[0].Trim()
-        $keys = [string[]]@($k1, $k2, $k3, $k4, $k5)
-        try { $nConv = [AscConv]::ToCsv($srcPath, $encInfo.EncObj, $ascCsv, $utf8NoBom, $keys) }
-        catch { Write-Log ('  ASC 转换失败: ' + $_.Exception.Message) 'ERROR'; continue }
-        Write-Log ('  ASC 识别：已转为 CSV，信号行 ' + $nConv)
-        $srcPath = $ascCsv
-        $encInfo = Get-EncInfo $srcPath
-        $headLines2 = New-Object System.Collections.ArrayList
-        $srH2 = New-Object System.IO.StreamReader($srcPath, $encInfo.EncObj, $true, 1048576)
-        try { for ($hi = 0; $hi -lt 80 -and -not $srH2.EndOfStream; $hi++) { [void]$headLines2.Add($srH2.ReadLine()) } }
-        finally { $srH2.Close() }
-        $hl = $headLines2.ToArray()
-    }
 
     $delim = ','
     $hdrIdx = -1

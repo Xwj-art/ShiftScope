@@ -67,7 +67,7 @@ DBC（ETC2，偏移 -125）物理值：`-1` 倒档、`0` 空档、`1` 1档、`2`
 ## 4. 使用
 
 ```
-把 .csv / .asc / .ascii / .txt 数据放进本目录 → 双击 run.bat
+把 .csv / .ascii / .txt 数据放进本目录 → 双击 run.bat
 输出：换挡统计.xlsx、signal_stats_v4.log
 ```
 
@@ -115,7 +115,7 @@ run.bat -InFile "D:\a.csv" -OutFile "D:\out.xlsx"
 
 ## 6. 数据要求与容错
 
-- 支持 CSV（逗号）与 ETAS ASCI（.asc/.ascii，自动识别并转换为内部 CSV；可用 `-NoAscConvert` 跳过）
+- 支持 CSV（逗号）与 ETAS ASCI（Tab、带元数据行）自动识别
 - 自动识别 UTF-8 / UTF-8 BOM / UTF-16LE / GBK
 - 空单元格 / `NaN` / `-` 视为「本行该信号无新值」，沿用上一次有效值
 - 未定义的档位值 / 状态值：忽略该采样（保留上次有效值），并在「数据校验」中记录
