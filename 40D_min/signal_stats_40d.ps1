@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:Ver = '2026-12-14.1716'
 $script:LogPath = ''
 $script:Phase = 'INIT'
 $script:Progress = 0
@@ -407,6 +408,7 @@ if ($LogFile -eq '') { $LogFile = Join-Path $PSScriptRoot 'signal_stats_40d.log'
 $script:LogPath = $LogFile
 try { [System.IO.File]::WriteAllText($LogFile, '', $utf8NoBom) } catch { }
 Write-Log '========== 40D 换挡统计（档位信号为主） =========='
+Write-Log ('版本: ' + $script:Ver + '   PowerShell ' + $PSVersionTable.PSVersion.ToString())
 Write-Log ('脚本目录 : ' + $PSScriptRoot)
 
 if ([string]::IsNullOrWhiteSpace($OutFile)) { $OutFile = Join-Path $PSScriptRoot '换挡统计.xlsx' }
@@ -642,11 +644,159 @@ function Get-GearTextStr {
 # 单元测试：函数已全部定义，到此为止
 if ($FunctionsOnly) { return }
 
+
+# ============================================================================
+#  C# 解析内核：逐行热循环，避免 PowerShell 解释执行开销
+# ============================================================================
+$coreSrc = @'
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+public class Ev40 { public string File; public double T0; public double T1; public bool HasT1; public string From; public string To; public bool Done; }
+public class Seg40 { public string File; public double T0; public double T1; public string Val; public string Sched; public string Cur; }
+public class Res40 {
+    public List<Ev40> EvM = new List<Ev40>(); public List<Ev40> EvR = new List<Ev40>();
+    public List<Seg40> SegM = new List<Seg40>(); public List<Seg40> SegR = new List<Seg40>();
+    public int Rows; public int BadGear; public int StM; public int StR;
+    public double TFirst = double.NaN; public double TLast = double.NaN;
+}
+public class Tk40 {
+    public string SchedPrev = ""; public string CurPrevS = ""; public string PendSched = ""; public string FromGear = "";
+    public Ev40 Ev = null; public string EvFinal = "";
+    public string StPrev = null; public double StT0; public string StSched = ""; public string StCur = "";
+    public string StPhase = "IDLE"; public double StZeroStart; public int StCount;
+}
+public static class Core40 {
+    static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    static bool In(string[] a, string v) { if (v == null) return false; for (int i=0;i<a.Length;i++) if (a[i]==v) return true; return false; }
+    static string Clean(string s) { if (s == null) return ""; return s.Trim().Trim('"'); }
+    static int Ord(string s, Dictionary<string,int> map) {
+        if (s == null) return -1;
+        string t = Clean(s);
+        int n;
+        if (int.TryParse(t, out n)) { if (map.ContainsKey(n.ToString())) return map[n.ToString()]; return n; }
+        if (t.IndexOf("NeutralGear", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+        if (t.IndexOf("NoShift", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+        if (t.IndexOf("FirstGear", StringComparison.OrdinalIgnoreCase) >= 0) return 1;
+        if (t.IndexOf("SecondGear", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
+        if (t.IndexOf("ThirdGear", StringComparison.OrdinalIgnoreCase) >= 0) return 3;
+        if (t.IndexOf("FourthGear", StringComparison.OrdinalIgnoreCase) >= 0) return 4;
+        return -1;
+    }
+    static void CloseEv(List<Ev40> evs, Tk40 t, double ts) {
+        if (t.Ev == null) return;
+        t.Ev.T1 = ts; t.Ev.HasT1 = true; t.Ev.Done = true;
+        evs.Add(t.Ev); t.FromGear = t.Ev.To; t.Ev = null; t.EvFinal = "";
+    }
+    static void OpenEv(Tk40 t, string to, double ts, string file, string sv, Dictionary<string,int> map) {
+        string from = t.FromGear; if (from == "") from = t.CurPrevS;
+        t.Ev = new Ev40(); t.Ev.File = file; t.Ev.T0 = ts; t.Ev.T1 = 0; t.Ev.HasT1 = false;
+        t.Ev.From = from; t.Ev.To = to; t.Ev.Done = false;
+        t.EvFinal = "";
+        if (sv == "2" || sv == "11") t.EvFinal = sv;
+        else if (Ord(to, map) == 0 && (sv == "3" || sv == "21")) t.EvFinal = sv;
+    }
+    static void Process(Res40 r, List<Ev40> evs, List<Seg40> segs, Tk40 t, string[] tok,
+        int cSt, int cSc, int cCu, double ts, string file, string[] stable, string[] ax2, string[] ax4,
+        Dictionary<string,int> map, double eventGap)
+    {
+        string schS = (cSc >= 0 && tok.Length > cSc) ? Clean(tok[cSc]) : "";
+        string curS = (cCu >= 0 && tok.Length > cCu) ? Clean(tok[cCu]) : "";
+        string sv = (cSt >= 0 && tok.Length > cSt) ? Clean(tok[cSt]) : "";
+        string oldSt = t.StPrev;
+        bool stChanged = (oldSt != null && sv != oldSt);
+        if (sv != "") {
+            string segSched = In(stable, schS) ? schS : (t.SchedPrev != "" ? t.SchedPrev : schS);
+            string segCur = In(stable, curS) ? curS : (t.CurPrevS != "" ? t.CurPrevS : curS);
+            if (t.StPrev == null) { t.StPrev = sv; t.StT0 = ts; t.StSched = segSched; t.StCur = segCur; }
+            else if (sv != t.StPrev) {
+                Seg40 sg = new Seg40(); sg.File = file; sg.T0 = t.StT0; sg.T1 = ts;
+                sg.Val = t.StPrev; sg.Sched = t.StSched; sg.Cur = t.StCur; segs.Add(sg);
+                t.StPrev = sv; t.StT0 = ts; t.StSched = segSched; t.StCur = segCur;
+            }
+            if (t.Ev != null && stChanged) {
+                if (sv == "2" || sv == "11") t.EvFinal = sv;
+                else if (Ord(t.Ev.To, map) == 0 && (sv == "3" || sv == "21")) t.EvFinal = sv;
+                if (t.EvFinal != "") {
+                    bool cross = (In(ax4, oldSt) && In(ax2, sv)) || (In(ax2, oldSt) && In(ax4, sv));
+                    if (cross) t.EvFinal = "";
+                    else if (oldSt == t.EvFinal) {
+                        CloseEv(evs, t, ts);
+                        if (t.PendSched != "") {
+                            string p = t.PendSched; t.PendSched = "";
+                            OpenEv(t, p, ts, file, sv, map); t.SchedPrev = p;
+                        }
+                    }
+                }
+            }
+            if (t.StPhase == "IDLE") { if (sv != "0") { t.StPhase = "ACTIVE"; t.StZeroStart = 0; } }
+            else { if (sv != "0") t.StZeroStart = 0; else { if (t.StZeroStart == 0) t.StZeroStart = ts; if ((ts - t.StZeroStart) > eventGap) { t.StCount++; t.StPhase = "IDLE"; t.StZeroStart = 0; } } }
+        }
+        if (schS != "" && curS != "") {
+            bool schStable = In(stable, schS), curStable = In(stable, curS);
+            if (!schStable || !curStable) r.BadGear++;
+            if (curStable) t.CurPrevS = curS;
+            if (schStable) {
+                if (t.SchedPrev == "") { t.SchedPrev = schS; t.FromGear = (t.CurPrevS != "" ? t.CurPrevS : schS); }
+                else if (schS != t.SchedPrev) {
+                    bool busyFinal = (t.Ev != null && t.EvFinal != "");
+                    if (busyFinal) t.PendSched = schS;
+                    else {
+                        if (t.Ev != null) { evs.Add(t.Ev); t.FromGear = t.Ev.To; t.Ev = null; t.EvFinal = ""; }
+                        OpenEv(t, schS, ts, file, sv, map); t.SchedPrev = schS;
+                    }
+                }
+            }
+            if (t.Ev != null && cSt < 0 && curS == t.Ev.To) CloseEv(evs, t, ts);
+        }
+    }
+    static void Finish(List<Ev40> evs, List<Seg40> segs, Tk40 t, double lastTs, string file) {
+        if (t.Ev != null) { if (!t.Ev.HasT1) { t.Ev.T1 = lastTs; t.Ev.HasT1 = true; } evs.Add(t.Ev); t.Ev = null; }
+        if (t.StPhase == "ACTIVE") t.StCount++;
+        if (t.StPrev != null) { Seg40 sg = new Seg40(); sg.File = file; sg.T0 = t.StT0; sg.T1 = lastTs; sg.Val = t.StPrev; sg.Sched = t.StSched; sg.Cur = t.StCur; segs.Add(sg); }
+    }
+    public static Res40 Run(string path, Encoding enc, int skip, char delim, int cTime,
+        int cStateM, int cSchedM, int cCurM, int cStateR, int cSchedR, int cCurR,
+        string file, double eventGap, string[] stable, string[] ax2, string[] ax4, Dictionary<string,int> map)
+    {
+        Res40 r = new Res40(); Tk40 m = new Tk40(); Tk40 rr = new Tk40();
+        using (StreamReader sr = new StreamReader(path, enc, true, 1048576)) {
+            for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
+            while (!sr.EndOfStream) {
+                string line = sr.ReadLine();
+                if (string.IsNullOrEmpty(line)) continue;
+                string[] tok = line.Split(delim);
+                if (tok.Length <= cTime) continue;
+                double ts;
+                if (!double.TryParse(tok[cTime].Trim(), NumberStyles.Float, Inv, out ts)) continue;
+                r.Rows++;
+                if (double.IsNaN(r.TFirst)) r.TFirst = ts;
+                r.TLast = ts;
+                Process(r, r.EvM, r.SegM, m, tok, cStateM, cSchedM, cCurM, ts, file, stable, ax2, ax4, map, eventGap);
+                Process(r, r.EvR, r.SegR, rr, tok, cStateR, cSchedR, cCurR, ts, file, stable, ax2, ax4, map, eventGap);
+            }
+        }
+        if (r.Rows > 0) { Finish(r.EvM, r.SegM, m, r.TLast, file); Finish(r.EvR, r.SegR, rr, r.TLast, file); }
+        r.StM = m.StCount; r.StR = rr.StCount;
+        return r;
+    }
+}
+'@
+try { Add-Type -TypeDefinition $coreSrc -Language CSharp -ErrorAction Stop }
+catch { Fail ('C# 解析内核编译失败: ' + $_.Exception.Message) }
+
 # ============================================================================
 #  二、逐文件解析
 # ============================================================================
 Enter-Phase 'PARSE'
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
+$axis2Vals = @('2','3','4','5','6','7')
+$axis4Vals = @('10','11','12','19','20','21')
+# 稳定档位原始值：R档/空档/1~4档；未定义(0)、P档(1)不参与档位更新
+$stableGearRaw = @('2','3','4','5','6','7')
 $gearEvents = @{ '中桥' = (New-Object System.Collections.ArrayList); '后桥' = (New-Object System.Collections.ArrayList) }
 $stateSegs  = @{ '中桥' = (New-Object System.Collections.ArrayList); '后桥' = (New-Object System.Collections.ArrayList) }
 $fileInfo = New-Object System.Collections.ArrayList
@@ -655,15 +805,19 @@ $badGear = 0
 $shortCnt = 0
 $script:StCount = @{ '中桥' = 0; '后桥' = 0 }
 $script:UnknownStates = @{}
+$ordDict = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+foreach ($k in $script:GearOrdMap.Keys) { $ordDict[[string]$k] = [int]$script:GearOrdMap[$k] }
 
 foreach ($fp in $files) {
     $fi = New-Object System.IO.FileInfo -ArgumentList $fp
-    $lines = [System.IO.File]::ReadAllLines($fp, [System.Text.Encoding]::GetEncoding(936))
+    $lines = New-Object System.Collections.ArrayList
+    $headSr = New-Object System.IO.StreamReader($fp, [System.Text.Encoding]::GetEncoding(936), $true, 1048576)
+    try { for ($hi = 0; $hi -lt 80 -and -not $headSr.EndOfStream; $hi++) { [void]$lines.Add($headSr.ReadLine()) } }
+    finally { $headSr.Close() }
+    $lines = $lines.ToArray([string])
     if ($lines.Length -lt 2) { Write-Log ('  跳过: ' + $fi.Name) 'WARN'; continue }
 
     # ---- 自动识别格式 ----
-    # A) 普通 CSV：第 1 行就是表头，逗号分隔
-    # B) ETAS ASCI：前几行是元数据，表头行首字段为 time，Tab 分隔，表头后还有"类型行/单位行"
     $delim = ','
     $hdrIdx = -1
     $scan = [math]::Min(60, $lines.Length)
@@ -679,7 +833,6 @@ foreach ($fp in $files) {
     $header = $lines[$hdrIdx].Split($delim)
     $colCount = $header.Length
 
-    # 数据起始行：跳过表头后的类型行、单位行等非数值行
     $dataStart = $hdrIdx + 1
     $guard2 = 0
     while ($dataStart -lt $lines.Length -and $guard2 -lt 20) {
@@ -693,7 +846,6 @@ foreach ($fp in $files) {
     }
     Write-Log ('  格式: ' + $(if ($delim -eq "`t") { 'ETAS ASCI (Tab)' } else { 'CSV (逗号)' }) + '  表头行=' + ($hdrIdx+1) + ' 数据起=' + ($dataStart+1) + ' 列数=' + $colCount)
 
-    # 列定位
     $iTime = -1
     $cStateM = -1; $cStateR = -1; $cSchedM = -1; $cSchedR = -1; $cCurM = -1; $cCurR = -1
     for ($i = 0; $i -lt $colCount; $i++) {
@@ -714,125 +866,46 @@ foreach ($fp in $files) {
     if ($iTime -lt 0) { $iTime = 0 }
     Write-Log ('  列: time=' + ($iTime+1) + ' 状态M=' + ($cStateM+1) + ' 状态R=' + ($cStateR+1) + ' 目标M=' + ($cSchedM+1) + ' 目标R=' + ($cSchedR+1) + ' 当前M=' + ($cCurM+1) + ' 当前R=' + ($cCurR+1))
 
-    # ---- 双轨跟踪 ----
-    #  ① 档位事件（权威计数）：目标档跳变 = 开始；当前档追上 = 结束
-    #  ② 状态序列计数（自检用）：状态非零 → 归零且持续 > EventGap 算一次
-    #  ③ 状态分段入 stateSegs，供后续把各过程时间补进事件
-    $tk = @{}
-    foreach ($bk in @('中桥','后桥')) {
-        $tk[$bk] = @{
-            SchedPrev = -1; CurPrev = -1; Ev = $null
-            StPrev = $null; StT0 = 0.0
-            StPhase = 'IDLE'; StZeroStart = 0.0; StCount = 0
-        }
+    $r = [Core40]::Run($fp, [System.Text.Encoding]::GetEncoding(936), $dataStart, [char]$delim,
+        $iTime, $cStateM, $cSchedM, $cCurM, $cStateR, $cSchedR, $cCurR, $fi.Name,
+        [double]$EventGap, $stableGearRaw, $axis2Vals, $axis4Vals, $ordDict)
+
+    foreach ($e in $r.EvM) {
+        $t1v = $null; if ($e.HasT1) { $t1v = [double]$e.T1 }
+        [void]$gearEvents['中桥'].Add(@{ File = $e.File; T0 = [double]$e.T0; T1 = $t1v; From = $e.From; To = $e.To; Done = $e.Done })
     }
-
-    $nRows = 0; $tFirst = $null; $tLast = $null
-    for ($li = $dataStart; $li -lt $lines.Length; $li++) {
-        $ln = $lines[$li]
-        if ($ln.Length -eq 0) { continue }
-        $tok = $ln.Split($delim)
-        if ($tok.Length -le $iTime) { continue }
-        $ts = 0.0
-        if (-not [double]::TryParse($tok[$iTime], [System.Globalization.NumberStyles]::Float, $inv, [ref]$ts)) { continue }
-        $nRows++
-        if ($null -eq $tFirst) { $tFirst = $ts }
-        $tLast = $ts
-
-        foreach ($bk in @('中桥','后桥')) {
-            $cSt = $(if ($bk -eq '中桥') { $cStateM } else { $cStateR })
-            $cSc = $(if ($bk -eq '中桥') { $cSchedM } else { $cSchedR })
-            $cCu = $(if ($bk -eq '中桥') { $cCurM } else { $cCurR })
-            $t2 = $tk[$bk]
-
-            # 先取本行档位（状态段要记录段起点时的档位）
-            $schS = ''; $curS = ''
-            if ($cSc -ge 0 -and $cCu -ge 0 -and $tok.Length -gt $cSc -and $tok.Length -gt $cCu) {
-                $schS = $tok[$cSc].Trim().Trim('"')
-                $curS = $tok[$cCu].Trim().Trim('"')
-            }
-
-            # ---- 状态分段 + 状态序列计数 ----
-            $sv = ''
-            if ($cSt -ge 0 -and $tok.Length -gt $cSt) { $sv = $tok[$cSt].Trim().Trim('"') }
-            if ($sv -ne '') {
-                if ($null -eq $t2.StPrev) {
-                    $t2.StPrev = $sv; $t2.StT0 = $ts
-                    $t2.StSched = $schS; $t2.StCur = $curS
-                }
-                elseif ($sv -ne $t2.StPrev) {
-                    [void]$stateSegs[$bk].Add(@{
-                        File = $fi.Name; T0 = $t2.StT0; T1 = $ts; Val = $t2.StPrev
-                        Sched = $t2.StSched; Cur = $t2.StCur
-                    })
-                    $t2.StPrev = $sv; $t2.StT0 = $ts
-                    $t2.StSched = $schS; $t2.StCur = $curS
-                }
-                if ($t2.StPhase -eq 'IDLE') {
-                    if ($sv -ne '0') { $t2.StPhase = 'ACTIVE'; $t2.StZeroStart = 0.0 }
-                } else {
-                    if ($sv -ne '0') { $t2.StZeroStart = 0.0 }
-                    else {
-                        if ($t2.StZeroStart -eq 0.0) { $t2.StZeroStart = $ts }
-                        if (($ts - $t2.StZeroStart) -gt $EventGap) { $t2.StCount++; $t2.StPhase = 'IDLE'; $t2.StZeroStart = 0.0 }
-                    }
-                }
-            }
-
-            # ---- 档位事件 ----
-            if ($schS -ne '' -and $curS -ne '') {
-                $sch = Get-GearOrdStr $schS
-                $cur = Get-GearOrdStr $curS
-                if ($sch -lt 0 -or $cur -lt 0) { $badGear++ }
-                else {
-                    if ($t2.SchedPrev -lt 0) { $t2.SchedPrev = $sch; $t2.CurPrev = $cur; $t2.CurPrevS = $curS }
-                    else {
-                        if ($sch -ne $t2.SchedPrev) {
-                            if ($null -ne $t2.Ev) { [void]$gearEvents[$bk].Add($t2.Ev); $t2.Ev = $null }
-                            $t2.Ev = @{ File = $fi.Name; T0 = $ts; T1 = $null; From = $t2.CurPrevS; To = $schS; Done = $false
-                                        CurSeen = (New-Object System.Collections.ArrayList); SchedChanges = 0 }
-                            $t2.SchedPrev = $sch
-                        }
-                        if ($null -ne $t2.Ev) {
-                            if ($t2.Ev.CurSeen -notcontains $curS) { [void]$t2.Ev.CurSeen.Add($curS) }
-                        }
-                        if ($null -ne $t2.Ev -and $curS -eq $t2.Ev.To) {
-                            $t2.Ev.T1 = $ts; $t2.Ev.Done = $true
-                            [void]$gearEvents[$bk].Add($t2.Ev); $t2.Ev = $null
-                        }
-                        $t2.CurPrev = $cur
-                        $t2.CurPrevS = $curS
-                    }
-                }
-            }
-        }
+    foreach ($e in $r.EvR) {
+        $t1v = $null; if ($e.HasT1) { $t1v = [double]$e.T1 }
+        [void]$gearEvents['后桥'].Add(@{ File = $e.File; T0 = [double]$e.T0; T1 = $t1v; From = $e.From; To = $e.To; Done = $e.Done })
     }
+    foreach ($sg in $r.SegM) { [void]$stateSegs['中桥'].Add(@{ File = $sg.File; T0 = [double]$sg.T0; T1 = [double]$sg.T1; Val = $sg.Val; Sched = $sg.Sched; Cur = $sg.Cur }) }
+    foreach ($sg in $r.SegR) { [void]$stateSegs['后桥'].Add(@{ File = $sg.File; T0 = [double]$sg.T0; T1 = [double]$sg.T1; Val = $sg.Val; Sched = $sg.Sched; Cur = $sg.Cur }) }
 
-    # 文件收尾
-    foreach ($bk in @('中桥','后桥')) {
-        $t2 = $tk[$bk]
-        if ($null -ne $t2.Ev) { if ($null -eq $t2.Ev.T1) { $t2.Ev.T1 = $tLast }; [void]$gearEvents[$bk].Add($t2.Ev) }
-        if ($t2.StPhase -eq 'ACTIVE') { $t2.StCount++ }
-        if ($null -ne $t2.StPrev) {
-            [void]$stateSegs[$bk].Add(@{ File = $fi.Name; T0 = $t2.StT0; T1 = $tLast; Val = $t2.StPrev; Sched = $t2.StSched; Cur = $t2.StCur })
-        }
-        if (-not $script:StCount.ContainsKey($bk)) { $script:StCount[$bk] = 0 }
-        $script:StCount[$bk] += [int]$t2.StCount
-    }
-
-    if ($null -ne $tFirst) {
-        [void]$fileInfo.Add(@{ Name = $fi.Name; Rows = $nRows; T0 = $tFirst; T1 = $tLast })
+    $nRows = [int]$r.Rows
+    $badGear += [int]$r.BadGear
+    $script:StCount['中桥'] += [int]$r.StM
+    $script:StCount['后桥'] += [int]$r.StR
+    if ($nRows -gt 0) {
+        [void]$fileInfo.Add(@{ Name = $fi.Name; Rows = $nRows; T0 = [double]$r.TFirst; T1 = [double]$r.TLast })
         $nTotalRows += $nRows
         Write-Log ('  ' + $fi.Name + ': 行=' + $nRows + ' 中桥事件=' + $gearEvents['中桥'].Count + ' 后桥事件=' + $gearEvents['后桥'].Count)
     }
 }
 Exit-Phase ('累计行 ' + $nTotalRows)
 
+# 保险过滤：任何 From/To 不是稳定档位的事件都不进入统计（如“空档→未定义”零时长事件）
+foreach ($bk in @('中桥','后桥')) {
+    $clean = New-Object System.Collections.ArrayList
+    foreach ($e0 in $gearEvents[$bk]) {
+        if (($stableGearRaw -contains [string]$e0.From) -and ($stableGearRaw -contains [string]$e0.To)) { [void]$clean.Add($e0) }
+    }
+    $gearEvents[$bk] = $clean
+}
+
 # ============================================================================
 #  三、把状态段归入档位事件，补上各过程时间与拨叉动作
 # ============================================================================
 Enter-Phase 'ANALYZE'
-$pad = [double]$Cfg.StatePad
 $phaseSumBad = 0
 $phaseBad = 0
 $phaseSumEvents = 0
@@ -859,19 +932,6 @@ foreach ($bk in @('中桥','后桥')) {
         $segs = @($byFile[$fn].Segs | Sort-Object { [double]$_.T0 })
         if ($evs.Count -eq 0) { continue }
 
-        # 事件窗口：相邻事件的分界取"上次档位追上"与"下次换挡起点"的中点
-        $bounds = @()
-        $prevEdge = [double]$evs[0].T0 - $pad
-        for ($i = 0; $i -lt $evs.Count; $i++) {
-            $t1i = [double]$evs[$i].T1
-            if ($null -eq $evs[$i].T1 -or $t1i -le 0) { $t1i = [double]$evs[$i].T0 }
-            $nextEdge = 0.0
-            if ($i -lt $evs.Count - 1) { $nextEdge = ($t1i + [double]$evs[$i + 1].T0) / 2.0 }
-            else { $nextEdge = $t1i + $pad }
-            $bounds += ,@($prevEdge, $nextEdge)
-            $prevEdge = $nextEdge
-        }
-
         for ($i = 0; $i -lt $evs.Count; $i++) {
             $ev = $evs[$i]
             $t1 = [double]$ev.T1
@@ -880,7 +940,7 @@ foreach ($bk in @('中桥','后桥')) {
             $mine = @()
             foreach ($sg in $segs) {
                 $mid = ([double]$sg.T0 + [double]$sg.T1) / 2.0
-                if ($mid -lt $bounds[$i][0] -or $mid -gt $bounds[$i][1]) { continue }
+                if ($mid -lt [double]$ev.T0 -or $mid -gt $t1) { continue }
                 $mine += $sg
             }
 
