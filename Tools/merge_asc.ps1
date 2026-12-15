@@ -12,7 +12,8 @@ param(
     [int]$BatchSize = 5,
     [double]$GapMs = 0,
     [double]$ChunkSec = 0,
-    [long]$ChunkLines = 0
+    [long]$ChunkLines = 0,
+    [switch]$NoSeamMark
 )
 
 $ErrorActionPreference = 'Stop'
@@ -131,7 +132,7 @@ public static class AscMerger {
         return Path.Combine(dir, baseName + "_part" + partNo.ToString("000") + ext);
     }
     public static MergeStat Run(List<string> files, Encoding[] encs, string outPath, double gapMs, Encoding outEnc,
-        double chunkSec, long chunkLines) {
+        double chunkSec, long chunkLines, bool seamMark) {
         int n = files.Count;
         MergeStat st = new MergeStat();
         st.Files = n;
@@ -191,6 +192,11 @@ public static class AscMerger {
         for (int i = 0; i < n; i++) {
             st.Durations[i] = maxTs[i] - minTs[i];
             st.Offsets[i] = offset;
+            // 接缝标记：下游工具（Tep）据此清空沿用状态，避免跨文件假脉冲
+            if (i > 0 && seamMark) {
+                if (sw == null) { openChunk(offset, 0); }
+                sw.WriteLine("// file: " + Path.GetFileName(files[i]));
+            }
             st.RawMin[i] = minTs[i];
             st.RawMax[i] = maxTs[i];
             using (StreamReader sr = new StreamReader(files[i], encs[i], true, 1048576)) {
@@ -305,7 +311,7 @@ for ($g = 0; $g -lt $groupCount; $g++) {
     [void]$logLines.Add('--- Group ' + ($g + 1) + '/' + $groupCount + ' -> ' + [System.IO.Path]::GetFileName($gOut) + ' ---')
 
     try {
-        $stat = [AscMerger]::Run($fileList, $encArr, $gOut, $GapMs, $encArr[0], $ChunkSec, $ChunkLines)
+        $stat = [AscMerger]::Run($fileList, $encArr, $gOut, $GapMs, $encArr[0], $ChunkSec, $ChunkLines, (-not $NoSeamMark))
     } catch {
         Write-Host ('组 ' + ($g + 1) + ' 合并失败: ' + $_.Exception.Message) -ForegroundColor Red
         continue

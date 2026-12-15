@@ -1,0 +1,32 @@
+﻿# ============================================================
+#  Tep V4 配置（键 = 值；写错只影响该行）
+# ============================================================
+
+# ---- 列名关键字（子串匹配，忽略大小写；可用逗号分隔多个候选）----
+ColTime    = Time
+ColTarget  = ETC2_TargetGear
+ColCurrent = ETC2_CurrentGear
+ColOutGear = ETC7_OutGearStatus
+ColAdjust  = ETC7_AdjustMotorSpeed
+ColInGear  = ETC7_InGearStatus
+
+
+# ---- 重复段容差(s)：终止状态归零后，此窗口内再次出现脉冲视为同一换挡的重复段 ----
+# 设为 0 表示归零即结束（旧行为）。建议 0.5（与 40D/Test 一致）
+EventGap = 0.5
+
+# ---- 档位映射：原始值 = 档位码 ----
+# 档位码：-1=倒档  0=空档  1=1档  2=2档  -2=其它(驻车等，忽略)
+# 物理值（DBC 偏移 -125 后）：
+GearMap.-1 = -1
+GearMap.0  = 0
+GearMap.1  = 1
+GearMap.2  = 2
+# DBC 原始字节值（若导出的是原始值而不是物理值）：
+GearMap.124 = -1
+GearMap.125 = 0
+GearMap.126 = 1
+GearMap.127 = 2
+# 驻车档（251/255）等其它值：忽略，不报未识别
+GearMap.251 = -2
+GearMap.255 = -2
