@@ -245,35 +245,36 @@ function Add-SheetRow {
     $Sheet.Row++
     $r = $Sheet.Row
     $sb = $Sheet.SB
-    [void]$sb.Clear()
     $cols = $Sheet.Cols
     if ($Values.Length -gt $cols.Length) {
         $newCols = New-Object string[] $Values.Length
         for ($ci = 0; $ci -lt $newCols.Length; $ci++) { $newCols[$ci] = Get-ColName ($ci + 1) }
         $Sheet.Cols = $newCols; $cols = $newCols
     }
-    [void]$sb.Append('<row r="' + $r + '">')
+    [void]$sb.Append('<row r="').Append($r).Append('">')
+    $styleAttr = ''
+    if ($Bold) { $styleAttr = ' s="1"' }
     for ($i = 0; $i -lt $Values.Length; $i++) {
         $ref = $cols[$i] + $r
         $v = $Values[$i]
-        $styleAttr = ''
-        if ($Bold) { $styleAttr = ' s="1"' }
         if ($null -eq $v) {
-            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '/>')
+            [void]$sb.Append('<c r="').Append($ref).Append('"').Append($styleAttr).Append('/>')
         } elseif ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) {
             $num = ([double]$v).ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
-            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '><v>' + $num + '</v></c>')
+            [void]$sb.Append('<c r="').Append($ref).Append('"').Append($styleAttr).Append('><v>').Append($num).Append('</v></c>')
         } else {
-            $txt = Esc-Xml ([string]$v)
-            [void]$sb.Append('<c r="' + $ref + '" t="inlineStr"' + $styleAttr + '><is><t xml:space="preserve">' + $txt + '</t></is></c>')
+            $txt = [string]$v
+            if ($txt.IndexOfAny($script:XmlBadChars) -ge 0) { $txt = Esc-Xml $txt }
+            [void]$sb.Append('<c r="').Append($ref).Append('" t="inlineStr"').Append($styleAttr).Append('><is><t xml:space="preserve">').Append($txt).Append('</t></is></c>')
         }
     }
     [void]$sb.Append('</row>')
-    $Sheet.W.Write($sb.ToString())
+    if ($sb.Length -ge 65536) { $Sheet.W.Write($sb.ToString()); [void]$sb.Clear() }
 }
 
 function Close-SheetXml {
     param($Sheet)
+    if ($Sheet.SB.Length -gt 0) { $Sheet.W.Write($Sheet.SB.ToString()); [void]$Sheet.SB.Clear() }
     $Sheet.W.Write('</sheetData></worksheet>')
     $Sheet.W.Flush()
     $Sheet.W.Dispose()

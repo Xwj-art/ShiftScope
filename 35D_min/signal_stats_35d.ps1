@@ -279,6 +279,17 @@ public static class Parse35 {
         for (int i = 0; i < p.Length; i++) p[i] = TrimCell(p[i]);
         return p;
     }
+    static int PickCols35(string line, char delim, bool[] want, string[] fld) {
+        for (int w = 0; w < want.Length; w++) if (want[w]) fld[w] = "";
+        int col = 0, start = 0, len = line.Length;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || line[i] == delim) {
+                if (col < want.Length && want[col]) fld[col] = TrimCell(line.Substring(start, i - start));
+                col++; start = i + 1;
+            }
+        }
+        return col;
+    }
     // 与 PS 的 Get-ValKey 等价：十进制/浮点/十六进制 -> 整数键；失败返回 int.MinValue
     public static int ToKey(string s) {
         if (s == null) return int.MinValue;
@@ -440,13 +451,29 @@ public static class Parse35 {
             trace.Add("C# 实际打开: 长度=" + fi2.Length + "  前1MB-MD5=" + fp2 + "  编码=" + enc.WebName);
         } catch (Exception ex2) { trace.Add("C# 打开指纹失败: " + ex2.Message); }
 
+        int maxCol = cTime;
+        int[] wantList = new int[] { cTime, cStM, cStR, cRqM, cRqR, cCuM, cCuR, 6, 7 };
+        for (int w = 0; w < wantList.Length; w++) if (wantList[w] > maxCol) maxCol = wantList[w];
+        bool[] wantCols = new bool[maxCol + 1];
+        for (int w = 0; w < wantList.Length; w++) if (wantList[w] >= 0) wantCols[wantList[w]] = true;
+        string[] fld = new string[maxCol + 1];
+        for (int w = 0; w < fld.Length; w++) fld[w] = "";
         using (var sr = new StreamReader(path, enc, true, 1048576)) {
             for (int i = 0; i < skipLines; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
             while (!sr.EndOfStream) {
                 string ln = sr.ReadLine();
                 if (ln == null) break;
                 if (ln.Length == 0) continue;
-                string[] tok = SplitTrim(ln, delim);
+                bool needFull = (nScan < 20000 || trRow < 20 || rowSamples.Count < 3);
+                string[] tok;
+                int fieldCount;
+                if (needFull || ln.IndexOf('"') >= 0) {
+                    tok = SplitTrim(ln, delim);
+                    fieldCount = tok.Length;
+                } else {
+                    fieldCount = PickCols35(ln, delim, wantCols, fld);
+                    tok = fld;
+                }
                 if (nScan < 20000) {
                     nScan++;
                     if (!csFieldHist.ContainsKey(tok.Length)) csFieldHist[tok.Length] = 0;
@@ -458,11 +485,11 @@ public static class Parse35 {
                         }
                     }
                 }
-                if (dbgC6 < 5 && tok.Length > 6 && tok[6].Length > 0) {
+                if (dbgC6 < 5 && fieldCount > 6 && tok[6].Length > 0) {
                     dbgC6++;
                     rowSamples.Add("col6原始=[" + tok[6] + "] Canon=[" + Canon(tok[6]) + "] cRqM=" + cRqM);
                 }
-                if (dbgC7 < 3 && tok.Length > 7 && tok[7].Length > 0) {
+                if (dbgC7 < 3 && fieldCount > 7 && tok[7].Length > 0) {
                     dbgC7++;
                     rowSamples.Add("col7原始=[" + tok[7] + "] Canon=[" + Canon(tok[7]) + "] cCuM=" + cCuM);
                 }
@@ -483,8 +510,8 @@ public static class Parse35 {
                     }
                     rowSamples.Add("字段数=" + tok.Length + "  " + sb2.ToString());
                 }
-                if (tok.Length <= cTime) continue;
-                if (tok.Length < colCount) { shortRows++; if (tok.Length > shortMax) shortMax = tok.Length; }
+                if (fieldCount <= cTime) continue;
+                if (fieldCount < colCount) { shortRows++; if (fieldCount > shortMax) shortMax = fieldCount; }
                 double ts;
                 if (!double.TryParse(tok[cTime], System.Globalization.NumberStyles.Float,
                                      System.Globalization.CultureInfo.InvariantCulture, out ts)) continue;
@@ -503,10 +530,10 @@ public static class Parse35 {
                         rqS = (preRq == int.MinValue) ? "" : preRq.ToString();
                         cuS = (preCu == int.MinValue) ? "" : preCu.ToString();
                     } else {
-                        rqS = (cRq[b] >= 0 && tok.Length > cRq[b]) ? tok[cRq[b]] : "";
-                        cuS = (cCu[b] >= 0 && tok.Length > cCu[b]) ? tok[cCu[b]] : "";
+                        rqS = (cRq[b] >= 0 && fieldCount > cRq[b]) ? tok[cRq[b]] : "";
+                        cuS = (cCu[b] >= 0 && fieldCount > cCu[b]) ? tok[cCu[b]] : "";
                     }
-                    string stS = (cSt[b] >= 0 && tok.Length > cSt[b]) ? tok[cSt[b]] : "";
+                    string stS = (cSt[b] >= 0 && fieldCount > cSt[b]) ? tok[cSt[b]] : "";
                     stS = CanonCached(stS, canonCache);
                     rqS = CanonCached(rqS, canonCache); cuS = CanonCached(cuS, canonCache);
                     if (b == 0) {
@@ -531,7 +558,7 @@ public static class Parse35 {
                     }
                     else { if (rqS.Length > 0) rawRqR++; if (cuS.Length > 0) rawCuR++; }
                     // 阶段① 原始单元格（只统计中桥一次）
-                    if (b == 0 && cRqM >= 0 && tok.Length > cRqM) {
+                    if (b == 0 && cRqM >= 0 && fieldCount > cRqM) {
                         string c7r = TrimCell(tok[cRqM]);
                         if (c7r.Length > 0) {
                             st1Raw++;
@@ -913,35 +940,36 @@ function Add-SheetRow {
     $Sheet.Row++
     $r = $Sheet.Row
     $sb = $Sheet.SB
-    [void]$sb.Clear()
     $cols = $Sheet.Cols
     if ($Values.Length -gt $cols.Length) {
         $newCols = New-Object string[] $Values.Length
         for ($ci = 0; $ci -lt $newCols.Length; $ci++) { $newCols[$ci] = Get-ColName ($ci + 1) }
         $Sheet.Cols = $newCols; $cols = $newCols
     }
-    [void]$sb.Append('<row r="' + $r + '">')
+    [void]$sb.Append('<row r="').Append($r).Append('">')
+    $styleAttr = ''
+    if ($Bold) { $styleAttr = ' s="1"' }
     for ($i = 0; $i -lt $Values.Length; $i++) {
         $ref = $cols[$i] + $r
         $v = $Values[$i]
-        $styleAttr = ''
-        if ($Bold) { $styleAttr = ' s="1"' }
         if ($null -eq $v) {
-            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '/>')
+            [void]$sb.Append('<c r="').Append($ref).Append('"').Append($styleAttr).Append('/>')
         } elseif ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) {
             $num = ([double]$v).ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
-            [void]$sb.Append('<c r="' + $ref + '"' + $styleAttr + '><v>' + $num + '</v></c>')
+            [void]$sb.Append('<c r="').Append($ref).Append('"').Append($styleAttr).Append('><v>').Append($num).Append('</v></c>')
         } else {
-            $txt = Esc-Xml ([string]$v)
-            [void]$sb.Append('<c r="' + $ref + '" t="inlineStr"' + $styleAttr + '><is><t xml:space="preserve">' + $txt + '</t></is></c>')
+            $txt = [string]$v
+            if ($txt.IndexOfAny($script:XmlBadChars) -ge 0) { $txt = Esc-Xml $txt }
+            [void]$sb.Append('<c r="').Append($ref).Append('" t="inlineStr"').Append($styleAttr).Append('><is><t xml:space="preserve">').Append($txt).Append('</t></is></c>')
         }
     }
     [void]$sb.Append('</row>')
-    $Sheet.W.Write($sb.ToString())
+    if ($sb.Length -ge 65536) { $Sheet.W.Write($sb.ToString()); [void]$sb.Clear() }
 }
 
 function Close-SheetXml {
     param($Sheet)
+    if ($Sheet.SB.Length -gt 0) { $Sheet.W.Write($Sheet.SB.ToString()); [void]$Sheet.SB.Clear() }
     $Sheet.W.Write('</sheetData></worksheet>')
     $Sheet.W.Flush()
     $Sheet.W.Dispose()
@@ -1219,6 +1247,8 @@ $script:SigCache = @{}
 $script:PhaseByName = @{}
 $script:CurrText = @{}
 $script:ReqdText = @{}
+$script:GearLabelMemo = @{}
+$script:StateTextMemo = @{}
 
 function Get-SigGroup {
     param([string]$SigName)
@@ -1336,17 +1366,23 @@ function Get-GearNo {
 function Get-GearLabel {
     param([string]$V, [string]$Kind)
     if ([string]::IsNullOrWhiteSpace($V)) { return '' }
+    $mk = $Kind + '|' + $V
+    if ($script:GearLabelMemo.ContainsKey($mk)) { return $script:GearLabelMemo[$mk] }
+    $res = ''
     if ($Kind -eq 'Ord') {
         $oi = 0
-        if ([int]::TryParse($V, [ref]$oi)) { return (Get-GearName $oi) }
-        return ''
+        if ([int]::TryParse($V, [ref]$oi)) { $res = Get-GearName $oi }
+    } else {
+        $t = Get-CanonVal $V
+        $k = Get-ValKey $t
+        if ($k -ne '' -and $Cfg.NameMap.ContainsKey($k)) { $res = [string]$Cfg.NameMap[$k] }
+        else {
+            $n = Get-GearNo $t $Kind
+            if ($n -ne $UNSET) { $res = Get-GearName $n }
+        }
     }
-    $t = Get-CanonVal $V
-    $k = Get-ValKey $t
-    if ($k -ne '' -and $Cfg.NameMap.ContainsKey($k)) { return [string]$Cfg.NameMap[$k] }
-    $n = Get-GearNo $t $Kind
-    if ($n -eq $UNSET) { return '' }
-    return (Get-GearName $n)
+    $script:GearLabelMemo[$mk] = $res
+    return $res
 }
 
 function Get-PairLabel {
@@ -1369,9 +1405,13 @@ function Get-CanonVal {
 
 function Get-StateText {
     param([string]$V)
+    $mk = [string]$V
+    if ($script:StateTextMemo.ContainsKey($mk)) { return $script:StateTextMemo[$mk] }
     if ($V -ne '') { $nk = Get-ValKey $V; if ($nk -ne '') { $V = $nk } }
-    if ($script:StateCn.ContainsKey($V)) { return [string]$script:StateCn[$V] }
-    return ('未知(' + $V + ')')
+    if ($script:StateCn.ContainsKey($V)) { $r = [string]$script:StateCn[$V] }
+    else { $r = ('未知(' + $V + ')') }
+    $script:StateTextMemo[$mk] = $r
+    return $r
 }
 
 function Get-PhaseOf {
