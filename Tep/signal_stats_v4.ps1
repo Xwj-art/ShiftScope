@@ -1141,7 +1141,13 @@ Add-SheetRow -Sheet $sh2 -Bold $true -Values @('文件类别', '档位切换', '
 function Get-FileClass {
     param([string]$Name)
     if ($Name -like '*绿控*') { return '绿控' }
-    return 'merge'
+    # merge1 / merge2 两类：merge + 一位数字 / merge + 两位数字
+    if ($Name -match '^merge(\d+)\.csv$') {
+        if ($Matches[1].Length -ge 2) { return 'merge2' }
+        return 'merge1'
+    }
+    if ($Name -like 'merge*') { return 'merge1' }
+    return 'merge1'
 }
 function Write-CmpRow {
     param($Sheet, [string]$Cls, [string]$Lbl, $Evs)
@@ -1171,7 +1177,7 @@ foreach ($ev in $evList) {
     if (-not $cg.ContainsKey($k)) { $cg[$k] = @{ Cls = $cls; Lbl = [string]$ev.Lbl; List = (New-Object System.Collections.ArrayList) } }
     [void]$cg[$k].List.Add($ev)
 }
-foreach ($cls in @('绿控', 'merge')) {
+foreach ($cls in @('绿控', 'merge1', 'merge2')) {
     foreach ($lbl in @('1档→2档', '2档→1档')) {
         $k = $cls + '|' + $lbl
         $lst = New-Object System.Collections.ArrayList
