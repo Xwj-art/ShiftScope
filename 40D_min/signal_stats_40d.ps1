@@ -68,9 +68,11 @@ function Get-ColName {
     return $s
 }
 
+$script:XmlBadChars = [char[]](@(0..8) + @(11,12) + @(14..31) + @(34,38,60,62))
 function Esc-Xml {
     param([string]$S)
     if ($null -eq $S) { return '' }
+    if ($S.IndexOfAny($script:XmlBadChars) -lt 0) { return $S }
     $s = $S
     $s = $s.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
     $s = $s.Replace('"', '&quot;')
@@ -127,17 +129,26 @@ function Open-SheetXml {
         $w.Write($cb.ToString())
     }
     $w.Write('<sheetData>')
-    return @{ W = $w; St = $st; Row = 0 }
+    $cols = New-Object string[] 64
+    for ($ci = 0; $ci -lt 64; $ci++) { $cols[$ci] = Get-ColName ($ci + 1) }
+    return @{ W = $w; St = $st; Row = 0; SB = (New-Object System.Text.StringBuilder 4096); Cols = $cols }
 }
 
 function Add-SheetRow {
     param($Sheet, [object[]]$Values, [bool]$Bold)
     $Sheet.Row++
     $r = $Sheet.Row
-    $sb = New-Object System.Text.StringBuilder
+    $sb = $Sheet.SB
+    [void]$sb.Clear()
+    $cols = $Sheet.Cols
+    if ($Values.Length -gt $cols.Length) {
+        $newCols = New-Object string[] $Values.Length
+        for ($ci = 0; $ci -lt $newCols.Length; $ci++) { $newCols[$ci] = Get-ColName ($ci + 1) }
+        $Sheet.Cols = $newCols; $cols = $newCols
+    }
     [void]$sb.Append('<row r="' + $r + '">')
     for ($i = 0; $i -lt $Values.Length; $i++) {
-        $ref = (Get-ColName ($i + 1)) + $r
+        $ref = $cols[$i] + $r
         $v = $Values[$i]
         $styleAttr = ''
         if ($Bold) { $styleAttr = ' s="1"' }
@@ -672,7 +683,29 @@ public class Tk40 {
 public static class Core40 {
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static bool In(string[] a, string v) { if (v == null) return false; for (int i=0;i<a.Length;i++) if (a[i]==v) return true; return false; }
-    static string Clean(string s) { if (s == null) return ""; return s.Trim().Trim('"'); }
+    static string Clean(string s) {
+        if (s == null) return "";
+        int n = s.Length;
+        if (n == 0) return s;
+        int a = 0, b = n - 1;
+        while (a <= b && char.IsWhiteSpace(s[a])) a++;
+        while (b >= a && char.IsWhiteSpace(s[b])) b--;
+        while (a <= b && s[a] == '"') a++;
+        while (b >= a && s[b] == '"') b--;
+        if (a > b) return "";
+        if (a == 0 && b == n - 1) return s;
+        return s.Substring(a, b - a + 1);
+    }
+    static void PickCols(string line, char delim, bool[] want, string[] tok) {
+        for (int w = 0; w < want.Length; w++) if (want[w]) tok[w] = null;
+        int col = 0, start = 0, len = line.Length;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || line[i] == delim) {
+                if (col < want.Length && want[col]) tok[col] = line.Substring(start, i - start);
+                col++; start = i + 1;
+            }
+        }
+    }
     static int Ord(string s, Dictionary<string,int> map) {
         if (s == null) return -1;
         string t = Clean(s);
@@ -763,20 +796,28 @@ public static class Core40 {
         string file, double eventGap, string[] stable, string[] ax2, string[] ax4, Dictionary<string,int> map)
     {
         Res40 r = new Res40(); Tk40 m = new Tk40(); Tk40 rr = new Tk40();
+        int maxCol = cTime;
+        int[] cols = new int[] { cTime, cStateM, cSchedM, cCurM, cStateR, cSchedR, cCurR };
+        for (int w = 0; w < cols.Length; w++) if (cols[w] > maxCol) maxCol = cols[w];
+        bool[] want = new bool[maxCol + 1];
+        for (int w = 0; w < cols.Length; w++) if (cols[w] >= 0) want[cols[w]] = true;
+        string[] tok = new string[maxCol + 1];
         using (StreamReader sr = new StreamReader(path, enc, true, 1048576)) {
             for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
             while (!sr.EndOfStream) {
                 string line = sr.ReadLine();
                 if (string.IsNullOrEmpty(line)) continue;
-                string[] tok = line.Split(delim);
-                if (tok.Length <= cTime) continue;
+                PickCols(line, delim, want, tok);
+                if (tok[cTime] == null) continue;
                 double ts;
                 if (!double.TryParse(tok[cTime].Trim(), NumberStyles.Float, Inv, out ts)) continue;
                 r.Rows++;
                 if (double.IsNaN(r.TFirst)) r.TFirst = ts;
                 r.TLast = ts;
-                Process(r, r.EvM, r.SegM, m, tok, cStateM, cSchedM, cCurM, ts, file, stable, ax2, ax4, map, eventGap);
-                Process(r, r.EvR, r.SegR, rr, tok, cStateR, cSchedR, cCurR, ts, file, stable, ax2, ax4, map, eventGap);
+                if (cStateM >= 0 || cSchedM >= 0 || cCurM >= 0)
+                    Process(r, r.EvM, r.SegM, m, tok, cStateM, cSchedM, cCurM, ts, file, stable, ax2, ax4, map, eventGap);
+                if (cStateR >= 0 || cSchedR >= 0 || cCurR >= 0)
+                    Process(r, r.EvR, r.SegR, rr, tok, cStateR, cSchedR, cCurR, ts, file, stable, ax2, ax4, map, eventGap);
             }
         }
         if (r.Rows > 0) { Finish(r.EvM, r.SegM, m, r.TLast, file); Finish(r.EvR, r.SegR, rr, r.TLast, file); }
@@ -878,8 +919,8 @@ foreach ($fp in $files) {
         $t1v = $null; if ($e.HasT1) { $t1v = [double]$e.T1 }
         [void]$gearEvents['后桥'].Add(@{ File = $e.File; T0 = [double]$e.T0; T1 = $t1v; From = $e.From; To = $e.To; Done = $e.Done })
     }
-    foreach ($sg in $r.SegM) { [void]$stateSegs['中桥'].Add(@{ File = $sg.File; T0 = [double]$sg.T0; T1 = [double]$sg.T1; Val = $sg.Val; Sched = $sg.Sched; Cur = $sg.Cur }) }
-    foreach ($sg in $r.SegR) { [void]$stateSegs['后桥'].Add(@{ File = $sg.File; T0 = [double]$sg.T0; T1 = [double]$sg.T1; Val = $sg.Val; Sched = $sg.Sched; Cur = $sg.Cur }) }
+    foreach ($sg in $r.SegM) { [void]$stateSegs['中桥'].Add($sg) }
+    foreach ($sg in $r.SegR) { [void]$stateSegs['后桥'].Add($sg) }
 
     $nRows = [int]$r.Rows
     $badGear += [int]$r.BadGear
@@ -932,17 +973,16 @@ foreach ($bk in @('中桥','后桥')) {
         $segs = @($byFile[$fn].Segs | Sort-Object { [double]$_.T0 })
         if ($evs.Count -eq 0) { continue }
 
+        $segN = $segs.Count
+        $segMids = New-Object double[] $segN
+        for ($sj = 0; $sj -lt $segN; $sj++) { $segMids[$sj] = ([double]$segs[$sj].T0 + [double]$segs[$sj].T1) / 2.0 }
+        $segLo = 0
         for ($i = 0; $i -lt $evs.Count; $i++) {
             $ev = $evs[$i]
             $t1 = [double]$ev.T1
             if ($null -eq $ev.T1) { $t1 = [double]$ev.T0 }
-
-            $mine = @()
-            foreach ($sg in $segs) {
-                $mid = ([double]$sg.T0 + [double]$sg.T1) / 2.0
-                if ($mid -lt [double]$ev.T0 -or $mid -gt $t1) { continue }
-                $mine += $sg
-            }
+            $evT0 = [double]$ev.T0
+            while ($segLo -lt $segN -and $segMids[$segLo] -lt $evT0) { $segLo++ }
 
             $seq = New-Object System.Collections.ArrayList
             $phaseDur = @{}
@@ -951,7 +991,9 @@ foreach ($bk in @('中桥','后桥')) {
             $failCnt = 0; $failMs = 0.0; $retryCnt = 0
             $phaseCount = @{}
 
-            foreach ($sg in $mine) {
+            for ($sj = $segLo; $sj -lt $segN; $sj++) {
+                if ($segMids[$sj] -gt $t1) { break }
+                $sg = $segs[$sj]
                 $v = [string]$sg.Val
                 if ($v -eq '0') { continue }
                 $txt = Get-StateText $v

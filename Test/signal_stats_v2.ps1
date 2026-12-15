@@ -174,9 +174,11 @@ function Get-ColName {
     return $s
 }
 
+$script:XmlBadChars = [char[]](@(0..8) + @(11,12) + @(14..31) + @(34,38,60,62))
 function Esc-Xml {
     param([string]$S)
     if ($null -eq $S) { return '' }
+    if ($S.IndexOfAny($script:XmlBadChars) -lt 0) { return $S }
     $s = $S
     $s = $s.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
     $s = $s.Replace('"', '&quot;')
@@ -233,17 +235,26 @@ function Open-SheetXml {
         $w.Write($cb.ToString())
     }
     $w.Write('<sheetData>')
-    return @{ W = $w; St = $st; Row = 0 }
+    $cols = New-Object string[] 64
+    for ($ci = 0; $ci -lt 64; $ci++) { $cols[$ci] = Get-ColName ($ci + 1) }
+    return @{ W = $w; St = $st; Row = 0; SB = (New-Object System.Text.StringBuilder 4096); Cols = $cols }
 }
 
 function Add-SheetRow {
     param($Sheet, [object[]]$Values, [bool]$Bold)
     $Sheet.Row++
     $r = $Sheet.Row
-    $sb = New-Object System.Text.StringBuilder
+    $sb = $Sheet.SB
+    [void]$sb.Clear()
+    $cols = $Sheet.Cols
+    if ($Values.Length -gt $cols.Length) {
+        $newCols = New-Object string[] $Values.Length
+        for ($ci = 0; $ci -lt $newCols.Length; $ci++) { $newCols[$ci] = Get-ColName ($ci + 1) }
+        $Sheet.Cols = $newCols; $cols = $newCols
+    }
     [void]$sb.Append('<row r="' + $r + '">')
     for ($i = 0; $i -lt $Values.Length; $i++) {
-        $ref = (Get-ColName ($i + 1)) + $r
+        $ref = $cols[$i] + $r
         $v = $Values[$i]
         $styleAttr = ''
         if ($Bold) { $styleAttr = ' s="1"' }
@@ -563,6 +574,22 @@ public static class Parse2 {
         return int.MinValue;
     }
 
+    // 只切出需要的列，避免每行 Split 产生整行字段数组
+    static void Pick(string line, char delim, int cTime, int cTgt, int cStep, int cCur,
+        out string sTime, out string sTgt, out string sStep, out string sCur, out bool hasTime) {
+        sTime = null; sTgt = null; sStep = null; sCur = null; hasTime = false;
+        int col = 0, start = 0, len = line.Length;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || line[i] == delim) {
+                if (col == cTime) { sTime = line.Substring(start, i - start); hasTime = true; }
+                if (col == cTgt)  sTgt  = line.Substring(start, i - start);
+                if (col == cStep) sStep = line.Substring(start, i - start);
+                if (col == cCur)  sCur  = line.Substring(start, i - start);
+                col++; start = i + 1;
+            }
+        }
+    }
+
     // 稳定档位：倒档(-1)、空档(0)、1档、2档；其余（9/10/-2 等）都是中间态
     static bool Stable(int g) { return g == -1 || g == 0 || g == 1 || g == 2; }
 
@@ -599,34 +626,58 @@ public static class Parse2 {
         int pendingTgt = int.MinValue;
         bool pendingOpen = false;
         Seg2 seg = null;
+        string lastTgtRaw = null, lastStepRaw = null, lastGearRaw = null;
+        int lastTgtKey = int.MinValue, lastStepKey = int.MinValue, lastGearKey = int.MinValue;
+        int runGearVal = int.MinValue, runGearCnt = 0;
+        int runTgtVal = int.MinValue, runTgtCnt = 0;
 
         using (var sr = new StreamReader(path, enc, true, 1048576)) {
             for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
             while (!sr.EndOfStream) {
                 var ln = sr.ReadLine();
                 if (string.IsNullOrEmpty(ln)) continue;
-                var tok = ln.Split(delim);
-                if (tok.Length <= cTime) continue;
+                string sTime, sTgt, sStep, sCur; bool hasTime;
+                Pick(ln, delim, cTime, cTgt, cStep, cCur, out sTime, out sTgt, out sStep, out sCur, out hasTime);
+                if (!hasTime) continue;
                 double ts;
-                if (!double.TryParse(tok[cTime].Trim(), System.Globalization.NumberStyles.Float,
+                if (!double.TryParse(sTime.Trim(), System.Globalization.NumberStyles.Float,
                                      System.Globalization.CultureInfo.InvariantCulture, out ts)) continue;
                 nRows++;
                 if (double.IsNaN(tFirst)) tFirst = ts;
                 tLast = ts;
 
-                int tgt  = (cTgt  >= 0 && tok.Length > cTgt)  ? Key(tok[cTgt])  : int.MinValue;
-                int step = (cStep >= 0 && tok.Length > cStep) ? Key(tok[cStep]) : int.MinValue;
-                int gear = (cCur  >= 0 && tok.Length > cCur)  ? Key(tok[cCur])  : int.MinValue;
+                int tgt;
+                if (sTgt == null) tgt = int.MinValue;
+                else if (sTgt == lastTgtRaw) tgt = lastTgtKey;
+                else { tgt = Key(sTgt); lastTgtRaw = sTgt; lastTgtKey = tgt; }
+                int step;
+                if (sStep == null) step = int.MinValue;
+                else if (sStep == lastStepRaw) step = lastStepKey;
+                else { step = Key(sStep); lastStepRaw = sStep; lastStepKey = step; }
+                int gear;
+                if (sCur == null) gear = int.MinValue;
+                else if (sCur == lastGearRaw) gear = lastGearKey;
+                else { gear = Key(sCur); lastGearRaw = sCur; lastGearKey = gear; }
 
                 if (gear != int.MinValue) {
-                    nCur++; if (!curDist.ContainsKey(gear)) curDist[gear] = 0; curDist[gear]++;
+                    nCur++;
+                    if (gear == runGearVal) runGearCnt++;
+                    else {
+                        if (runGearCnt > 0) { if (!curDist.ContainsKey(runGearVal)) curDist[runGearVal] = 0; curDist[runGearVal] += runGearCnt; }
+                        runGearVal = gear; runGearCnt = 1;
+                    }
                     if (Stable(gear)) {
                         lastGear = gear;
                         if (fromGear == int.MinValue) fromGear = gear;   // 文件起始档位
                     }
                 }
                 if (tgt != int.MinValue) {
-                    nTgt++; if (!tgtDist.ContainsKey(tgt)) tgtDist[tgt] = 0; tgtDist[tgt]++;
+                    nTgt++;
+                    if (tgt == runTgtVal) runTgtCnt++;
+                    else {
+                        if (runTgtCnt > 0) { if (!tgtDist.ContainsKey(runTgtVal)) tgtDist[runTgtVal] = 0; tgtDist[runTgtVal] += runTgtCnt; }
+                        runTgtVal = tgt; runTgtCnt = 1;
+                    }
                     if (Stable(tgt)) {
                         if (lastTgt != int.MinValue && tgt != lastTgt) pendingTgt = tgt;   // 行末再处理
                         if (lastTgt == int.MinValue) lastTgt = tgt;
@@ -729,6 +780,8 @@ public static class Parse2 {
                 }
                 lastTs = ts;
             }
+            if (runGearCnt > 0) { if (!curDist.ContainsKey(runGearVal)) curDist[runGearVal] = 0; curDist[runGearVal] += runGearCnt; }
+            if (runTgtCnt > 0) { if (!tgtDist.ContainsKey(runTgtVal)) tgtDist[runTgtVal] = 0; tgtDist[runTgtVal] += runTgtCnt; }
         }
         if (seg != null) { seg.T1 = lastTs; segments.Add(seg); }
         // ---- 断言：档位初始化与事件档位 ----

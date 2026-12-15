@@ -200,6 +200,7 @@ public class Side35 {
     public int SchedPrev = int.MinValue; public int CurPrev = int.MinValue;
     public string CurPrevS = "", ReqdPrevS = "";
     public int CurPrevOrd = int.MinValue, ReqdPrevOrd = int.MinValue;   // 档序号（-1/0/1/2...）
+    public string CurPrevOrdS = "", ReqdPrevOrdS = "";
     public int ReqdPrevOrdLast = int.MinValue;                          // 仅用于调试追踪
     public int ReqdPrev2Ord = int.MinValue;                             // 变化前的目标档
     public int FromChainOrd = int.MinValue;                             // 链式起点档（首次用当前档信号初始化）
@@ -229,11 +230,36 @@ public static class Parse35 {
         if (s.EvSeq == null) s.EvSeq = new List<string>();
         if (s.EvSeq.Count == 0 || s.EvSeq[s.EvSeq.Count - 1] != val) s.EvSeq.Add(val);
     }
+    static string TrimCell(string s) {
+        if (s.Length == 0) return s;
+        int a = 0, b = s.Length - 1;
+        while (a <= b && char.IsWhiteSpace(s[a])) a++;
+        while (b >= a && char.IsWhiteSpace(s[b])) b--;
+        while (a <= b && s[a] == '"') a++;
+        while (b >= a && s[b] == '"') b--;
+        while (a <= b && char.IsWhiteSpace(s[a])) a++;
+        while (b >= a && char.IsWhiteSpace(s[b])) b--;
+        if (a > b) return "";
+        if (a == 0 && b == s.Length - 1) return s;
+        return s.Substring(a, b - a + 1);
+    }
+    static bool IsZeroLike(string s) {
+        if (string.IsNullOrEmpty(s)) return false;
+        int i = 0, n = s.Length;
+        if (s[0] == '+' || s[0] == '-') i++;
+        if (i >= n || s[i] != '0') return false;
+        while (i < n && s[i] == '0') i++;
+        if (i == n) return true;
+        if (s[i] != '.') return false;
+        i++;
+        while (i < n && s[i] == '0') i++;
+        return i == n;
+    }
     static string[] SplitTrim(string line, char delim) {
         // 只有真的存在 "逗号被引号包住" 的情况才走引号解析；
         // 其余一律最朴素的 Split —— 与验证脚本一致，避免字段被吞
         string[] p;
-        if (line.IndexOf("\",\"") < 0) {
+        if (line.IndexOf('"') < 0 || line.IndexOf("\",\"") < 0) {
             p = line.Split(delim);
         } else {
             var list = new List<string>(); var sb = new StringBuilder(); bool inQ = false;
@@ -250,7 +276,7 @@ public static class Parse35 {
             }
             list.Add(sb.ToString()); p = list.ToArray();
         }
-        for (int i = 0; i < p.Length; i++) p[i] = p[i].Trim().Trim('"').Trim();
+        for (int i = 0; i < p.Length; i++) p[i] = TrimCell(p[i]);
         return p;
     }
     // 与 PS 的 Get-ValKey 等价：十进制/浮点/十六进制 -> 整数键；失败返回 int.MinValue
@@ -281,6 +307,14 @@ public static class Parse35 {
         if (k != int.MinValue) return k.ToString();
         return s.Trim().Trim('"').Trim();
     }
+    static string CanonCached(string s, Dictionary<string,string> cache) {
+        if (string.IsNullOrEmpty(s)) return "";
+        string r;
+        if (cache.TryGetValue(s, out r)) return r;
+        r = Canon(s);
+        cache[s] = r;
+        return r;
+    }
     static int GearNo(string raw, Dictionary<int,int> map, Dictionary<string,int> textMap, out bool known) {
         known = true;
         int k = ToKey(raw);
@@ -299,26 +333,51 @@ public static class Parse35 {
         known = false;
         return int.MinValue;
     }
-    // 独立的参照扫描：完全不复用主循环的代码，用于断言对比
-    public static int[] ScanCol(string path, Encoding enc, int skip, char delim, int col) {
-        int nonEmpty = 0, nonZero = 0;
-        var seen = new Dictionary<string,int>();
+    // 独立的参照扫描：完全不复用主循环的代码，用于断言对比（两列合并一次读完）
+    static string PickField(string line, char delim, int col) {
+        int c = 0, start = 0, len = line.Length;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || line[i] == delim) {
+                if (c == col) return line.Substring(start, i - start);
+                c++; start = i + 1;
+            }
+        }
+        return null;
+    }
+    public static int[][] ScanCols(string path, Encoding enc, int skip, char delim, int col1, int col2) {
+        if (col1 < 0 || col2 < 0) throw new IndexOutOfRangeException();
+        int[] r1 = new int[3], r2 = new int[3];
+        var seen1 = new Dictionary<string,int>();
+        var seen2 = new Dictionary<string,int>();
         using (var sr = new StreamReader(path, enc, true, 1048576)) {
             for (int i = 0; i < skip; i++) { if (sr.EndOfStream) break; sr.ReadLine(); }
             while (!sr.EndOfStream) {
                 var ln = sr.ReadLine();
                 if (ln == null || ln.Length == 0) continue;
-                var t = ln.Split(delim);
-                if (t.Length <= col) continue;
-                var v = t[col].Trim().Trim('"').Trim();
-                if (v.Length == 0) continue;
-                nonEmpty++;
-                if (!System.Text.RegularExpressions.Regex.IsMatch(v, @"^[-+]?0+(\.0*)?$")) nonZero++;
-                if (!seen.ContainsKey(v)) seen[v] = 0;
-                seen[v]++;
+                var a = PickField(ln, delim, col1);
+                if (a != null) {
+                    var v = TrimCell(a);
+                    if (v.Length > 0) {
+                        r1[0]++;
+                        if (!IsZeroLike(v)) r1[1]++;
+                        if (!seen1.ContainsKey(v)) seen1[v] = 0;
+                        seen1[v]++;
+                    }
+                }
+                var b = PickField(ln, delim, col2);
+                if (b != null) {
+                    var v2 = TrimCell(b);
+                    if (v2.Length > 0) {
+                        r2[0]++;
+                        if (!IsZeroLike(v2)) r2[1]++;
+                        if (!seen2.ContainsKey(v2)) seen2[v2] = 0;
+                        seen2[v2]++;
+                    }
+                }
             }
         }
-        return new int[] { nonEmpty, nonZero, seen.Count };
+        r1[2] = seen1.Count; r2[2] = seen2.Count;
+        return new int[][] { r1, r2 };
     }
 
     public static void Run(
@@ -355,6 +414,9 @@ public static class Parse35 {
         int trRow = 0, trC7 = 0, trC8 = 0, trOrd = 0, trSeg = 0;
         csColNon = new Dictionary<int,int>(); csFieldHist = new Dictionary<int,int>();
 
+        var canonCache = new Dictionary<string,string>();
+        string runRqVal = null, runCuVal = null;
+        int runRqCnt = 0, runCuCnt = 0;
         var sides = new Side35[2];
         for (int i = 0; i < 2; i++) sides[i] = new Side35();
         int[] cSt = new int[] { cStM, cStR };
@@ -445,83 +507,86 @@ public static class Parse35 {
                         cuS = (cCu[b] >= 0 && tok.Length > cCu[b]) ? tok[cCu[b]] : "";
                     }
                     string stS = (cSt[b] >= 0 && tok.Length > cSt[b]) ? tok[cSt[b]] : "";
-                    stS = Canon(stS);
-                    rqS = Canon(rqS); cuS = Canon(cuS);
+                    stS = CanonCached(stS, canonCache);
+                    rqS = CanonCached(rqS, canonCache); cuS = CanonCached(cuS, canonCache);
                     if (b == 0) {
                         if (rqS.Length > 0) {
                             rawRqM++;
-                            if (!rqDist.ContainsKey(rqS)) rqDist[rqS] = 0; rqDist[rqS]++;
+                            if (rqS == runRqVal) runRqCnt++;
+                            else {
+                                if (runRqCnt > 0) { if (!rqDist.ContainsKey(runRqVal)) rqDist[runRqVal] = 0; rqDist[runRqVal] += runRqCnt; }
+                                runRqVal = rqS; runRqCnt = 1;
+                            }
                             if (rqSamples.Count < 3) rqSamples.Add("@" + ts.ToString("0.###") + " [" + (ln.Length > 160 ? ln.Substring(0,160) : ln) + "]");
                         }
                         if (cuS.Length > 0) {
                             rawCuM++;
-                            if (!cuDist.ContainsKey(cuS)) cuDist[cuS] = 0; cuDist[cuS]++;
+                            if (cuS == runCuVal) runCuCnt++;
+                            else {
+                                if (runCuCnt > 0) { if (!cuDist.ContainsKey(runCuVal)) cuDist[runCuVal] = 0; cuDist[runCuVal] += runCuCnt; }
+                                runCuVal = cuS; runCuCnt = 1;
+                            }
                             if (cuSamples.Count < 3) cuSamples.Add("@" + ts.ToString("0.###") + " [" + (ln.Length > 160 ? ln.Substring(0,160) : ln) + "]");
                         }
                     }
                     else { if (rqS.Length > 0) rawRqR++; if (cuS.Length > 0) rawCuR++; }
                     // 阶段① 原始单元格（只统计中桥一次）
                     if (b == 0 && cRqM >= 0 && tok.Length > cRqM) {
-                        string c7r = tok[cRqM].Trim().Trim('"').Trim();
+                        string c7r = TrimCell(tok[cRqM]);
                         if (c7r.Length > 0) {
                             st1Raw++;
-                            if (!System.Text.RegularExpressions.Regex.IsMatch(c7r, @"^[-+]?0+(\.0*)?$")) st1Nz++;
+                            if (!IsZeroLike(c7r)) st1Nz++;
                         }
                     }
                     // 阶段② Canon 之后（只统计中桥一次）
                     if (b == 0 && rqS.Length > 0) {
                         st2Can++;
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(rqS, @"^[-+]?0+(\.0*)?$")) st2Nz++;
+                        if (!IsZeroLike(rqS)) st2Nz++;
                     }
+                    // 每行每桥只查一次映射，结果复用于统计/追踪/主逻辑
+                    int o1 = int.MinValue, o2 = int.MinValue;
+                    if (rqS.Length > 0) { bool kk; o1 = GearNo(rqS, reqdMap, reqdText, out kk); }
+                    if (cuS.Length > 0) { bool kk; o2 = GearNo(cuS, currMap, currText, out kk); }
                     if (b == 0) {
                         // 阶段③ 映射
                         if (rqS.Length > 0) {
-                            bool kx; int ox = GearNo(rqS, reqdMap, reqdText, out kx);
-                            if (ox == int.MinValue) st3Undef++; else { st3Ord++; if (ox == 0) st3Zero++; }
+                            if (o1 == int.MinValue) st3Undef++; else { st3Ord++; if (o1 == 0) st3Zero++; }
                         }
                         // 阶段④ 写入分段前的沿用值
                         if (t2.ReqdPrevOrd != int.MinValue && t2.ReqdPrevOrd != 0) st4PrevNz++;
                     }
                     if (trC7 < 40 && rqS.Length > 0) {
                         trC7++;
-                        bool kt1;
-                        int ot1 = GearNo(rqS, reqdMap, reqdText, out kt1);
-                        trace.Add("C7 t=" + ts.ToString("0.###") + " 原始=[" + rqS + "] 序号=" + (ot1==int.MinValue?"未定义":ot1.ToString()) + " -> ReqdPrevOrd=" + ot1);
+                        trace.Add("C7 t=" + ts.ToString("0.###") + " 原始=[" + rqS + "] 序号=" + (o1==int.MinValue?"未定义":o1.ToString()) + " -> ReqdPrevOrd=" + o1);
                     }
                     if (trC8 < 20 && cuS.Length > 0) {
                         trC8++;
-                        bool kt2;
-                        int ot2 = GearNo(cuS, currMap, currText, out kt2);
-                        trace.Add("C8 t=" + ts.ToString("0.###") + " 原始=[" + cuS + "] 序号=" + (ot2==int.MinValue?"未定义":ot2.ToString()));
+                        trace.Add("C8 t=" + ts.ToString("0.###") + " 原始=[" + cuS + "] 序号=" + (o2==int.MinValue?"未定义":o2.ToString()));
                     }
                     // 稀疏导出：空 = 没有新上报，沿用上次的档序号
                     if (b == 0 && rqArr != null) {
                         // 预提取模式：值本身就是档序号，无需再查映射
-                        if (preRq != int.MinValue) { t2.ReqdPrevOrd = preRq; t2.ReqdPrevS = preRq.ToString(); }
-                        if (preCu != int.MinValue) { t2.CurPrevOrd = preCu; t2.CurPrevS = preCu.ToString(); }
+                        if (preRq != int.MinValue) { t2.ReqdPrevOrd = preRq; t2.ReqdPrevS = preRq.ToString(); t2.ReqdPrevOrdS = t2.ReqdPrevS; }
+                        if (preCu != int.MinValue) { t2.CurPrevOrd = preCu; t2.CurPrevS = preCu.ToString(); t2.CurPrevOrdS = t2.CurPrevS; }
                     } else {
                         if (rqS.Length > 0) {
-                            bool kk1;
-                            int o1 = GearNo(rqS, reqdMap, reqdText, out kk1);
                             if (o1 != int.MinValue) {
                             if (t2.ReqdPrevOrd != int.MinValue && o1 != t2.ReqdPrevOrd) {
                                 t2.ReqdPrev2Ord = t2.ReqdPrevOrd;
                                 // 事件进行中收到的变化属于下一次请求，结束后按当时的目标档开新事件
                                 if (!t2.EvActive) { t2.PendToOrd = o1; t2.PendToRaw = rqS; }
                             }
-                            t2.ReqdPrevOrd = o1; t2.ReqdPrevS = rqS;
+                            t2.ReqdPrevOrd = o1; t2.ReqdPrevS = rqS; t2.ReqdPrevOrdS = o1.ToString();
                         }
                         }
                         if (cuS.Length > 0) {
-                            bool kk2;
-                            int o2 = GearNo(cuS, currMap, currText, out kk2);
-                            if (o2 != int.MinValue) { t2.CurPrevOrd = o2; t2.CurPrevS = cuS; }
+                            if (o2 != int.MinValue) { t2.CurPrevOrd = o2; t2.CurPrevS = cuS; t2.CurPrevOrdS = o2.ToString(); }
                         }
                     }
 
                     // 初始对齐：刚上电时 目标档 == 当前档（不会一上来就换挡）
-                    if (t2.ReqdPrevOrd != int.MinValue && t2.CurPrevOrd == int.MinValue) t2.CurPrevOrd = t2.ReqdPrevOrd;
-                    else if (t2.CurPrevOrd != int.MinValue && t2.ReqdPrevOrd == int.MinValue) t2.ReqdPrevOrd = t2.CurPrevOrd;
+                    if (t2.ReqdPrevOrd != int.MinValue && t2.CurPrevOrd == int.MinValue) { t2.CurPrevOrd = t2.ReqdPrevOrd; t2.CurPrevOrdS = t2.ReqdPrevOrdS; }
+                    else if (t2.CurPrevOrd != int.MinValue && t2.ReqdPrevOrd == int.MinValue) { t2.ReqdPrevOrd = t2.CurPrevOrd; t2.ReqdPrevOrdS = t2.CurPrevOrdS; }
 
                     if (trOrd < 20 && t2.ReqdPrevOrd != int.MinValue && t2.ReqdPrevOrd != t2.ReqdPrevOrdLast) {
                         trOrd++;
@@ -534,8 +599,8 @@ public static class Parse35 {
                         t2.FromChainRaw = t2.CurPrevS;   // 仅在最初用一次当前档信号
                     }
                     // 供分段记录显示
-                    string rqOrdS = (t2.ReqdPrevOrd == int.MinValue) ? "" : t2.ReqdPrevOrd.ToString();
-                    string cuOrdS = (t2.CurPrevOrd == int.MinValue) ? "" : t2.CurPrevOrd.ToString();
+                    string rqOrdS = t2.ReqdPrevOrdS;
+                    string cuOrdS = t2.CurPrevOrdS;
 
                     // ---- 状态分段（原始跳变，供「状态分段」sheet）----
                     if (stS.Length > 0) {
@@ -673,6 +738,8 @@ public static class Parse35 {
             }
         }
 
+        if (runRqCnt > 0) { if (!rqDist.ContainsKey(runRqVal)) rqDist[runRqVal] = 0; rqDist[runRqVal] += runRqCnt; }
+        if (runCuCnt > 0) { if (!cuDist.ContainsKey(runCuVal)) cuDist[runCuVal] = 0; cuDist[runCuVal] += runCuCnt; }
         // 文件收尾
         for (int b = 0; b < 2; b++) {
             var t2 = sides[b];
@@ -728,8 +795,9 @@ public static class Parse35 {
             asserts.Add(new As35("A13 事件时长=各阶段之和", badDur == 0, "不一致事件=" + badDur + "/" + evM.Count + (badEx == "" ? "" : "  " + badEx)));
             // 主循环 vs 独立扫描（两次独立读取必须一致）
             try {
-                var sc7 = ScanCol(path, enc, skipLines, delim, cRqM);
-                var sc8 = ScanCol(path, enc, skipLines, delim, cCuM);
+                var scs = ScanCols(path, enc, skipLines, delim, cRqM, cCuM);
+                var sc7 = scs[0];
+                var sc8 = scs[1];
                 asserts.Add(new As35("A10 第7列: 主循环=独立扫描", st1Raw == sc7[0],
                     "主循环非空=" + st1Raw + " 独立扫描非空=" + sc7[0] + "（非零=" + sc7[1] + " 取值种类=" + sc7[2] + "）"));
                 asserts.Add(new As35("A11 第8列: 主循环=独立扫描", rawCuM == sc8[0],
@@ -774,9 +842,11 @@ function Get-ColName {
     return $s
 }
 
+$script:XmlBadChars = [char[]](@(0..8) + @(11,12) + @(14..31) + @(34,38,60,62))
 function Esc-Xml {
     param([string]$S)
     if ($null -eq $S) { return '' }
+    if ($S.IndexOfAny($script:XmlBadChars) -lt 0) { return $S }
     $s = $S
     $s = $s.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
     $s = $s.Replace('"', '&quot;')
@@ -833,17 +903,26 @@ function Open-SheetXml {
         $w.Write($cb.ToString())
     }
     $w.Write('<sheetData>')
-    return @{ W = $w; St = $st; Row = 0 }
+    $cols = New-Object string[] 64
+    for ($ci = 0; $ci -lt 64; $ci++) { $cols[$ci] = Get-ColName ($ci + 1) }
+    return @{ W = $w; St = $st; Row = 0; SB = (New-Object System.Text.StringBuilder 4096); Cols = $cols }
 }
 
 function Add-SheetRow {
     param($Sheet, [object[]]$Values, [bool]$Bold)
     $Sheet.Row++
     $r = $Sheet.Row
-    $sb = New-Object System.Text.StringBuilder
+    $sb = $Sheet.SB
+    [void]$sb.Clear()
+    $cols = $Sheet.Cols
+    if ($Values.Length -gt $cols.Length) {
+        $newCols = New-Object string[] $Values.Length
+        for ($ci = 0; $ci -lt $newCols.Length; $ci++) { $newCols[$ci] = Get-ColName ($ci + 1) }
+        $Sheet.Cols = $newCols; $cols = $newCols
+    }
     [void]$sb.Append('<row r="' + $r + '">')
     for ($i = 0; $i -lt $Values.Length; $i++) {
-        $ref = (Get-ColName ($i + 1)) + $r
+        $ref = $cols[$i] + $r
         $v = $Values[$i]
         $styleAttr = ''
         if ($Bold) { $styleAttr = ' s="1"' }
@@ -1699,11 +1778,12 @@ foreach ($fp in $files) {
     # ---- 读入（流式：先用前 64 行做表头识别，再逐行流式解析）----
     $encInfo = Get-EncInfo $srcPath
     $rd = @{ Enc = $encInfo.Enc }
-    $lines = @()
+    $linesBuf = New-Object System.Collections.ArrayList
     $headSr = New-Object System.IO.StreamReader($srcPath, $encInfo.EncObj, $true, 1048576)
     try {
-        for ($i = 0; $i -lt 3000 -and -not $headSr.EndOfStream; $i++) { $lines += $headSr.ReadLine() }
+        for ($i = 0; $i -lt 3000 -and -not $headSr.EndOfStream; $i++) { [void]$linesBuf.Add($headSr.ReadLine()) }
     } finally { $headSr.Close() }
+    $lines = $linesBuf.ToArray()
     if ($lines.Length -lt 2) { Write-Log '  跳过（行数不足）' 'WARN'; continue }
 
     # ---- 表头 ----
@@ -1847,38 +1927,46 @@ foreach ($fp in $files) {
             Write-Log ('  ! ' + $rl[0] + ' 有 ' + $cands.Count + ' 个候选列: ' + (($cands | ForEach-Object { '第' + ([int]$_ + 1) + '列' }) -join ', ') + '，已取第一个') 'WARN'
         }
     }
-    # 数据行字段数分布（确认列没有错位）
+    # 数据行字段数分布 + 各列实际取值样本（一次遍历完成，避免重复切分与重复规范化）
     $fc = @{}
+    $chkList = @(
+        @('目标M', $cRqM), @('目标R', $cRqR), @('当前M', $cCuM), @('当前R', $cCuR),
+        @('状态M', $cStM), @('状态R', $cStR)
+    )
+    $chkSeen = @()
+    $chkDone = @()
+    foreach ($chk in $chkList) { $chkSeen += @{}; $chkDone += $false }
+    $canonMemo = @{}
     $lim0 = [math]::Min(3000, $lines.Length - $dataStart)
     for ($k0 = 0; $k0 -lt $lim0; $k0++) {
         $l0 = $lines[$dataStart + $k0]
         if ($l0.Length -eq 0) { continue }
-        $n0 = (Split-CsvLine $l0 $delimCh).Length
+        $t0v = Split-CsvLine $l0 $delimCh
+        $n0 = $t0v.Length
         if (-not $fc.ContainsKey($n0)) { $fc[$n0] = 0 }
         $fc[$n0]++
+        for ($qi = 0; $qi -lt $chkList.Count; $qi++) {
+            if ($chkDone[$qi]) { continue }
+            $qc = [int]$chkList[$qi][1]
+            if ($qc -lt 0 -or $n0 -le $qc) { continue }
+            $rawV = $t0v[$qc]
+            if ($canonMemo.ContainsKey($rawV)) { $vv2 = $canonMemo[$rawV] }
+            else { $vv2 = Get-CanonVal $rawV; $canonMemo[$rawV] = $vv2 }
+            if ($vv2 -eq '') { continue }
+            $seen = $chkSeen[$qi]
+            if (-not $seen.ContainsKey($vv2)) { $seen[$vv2] = 0 }
+            $seen[$vv2]++
+            if ($seen.Count -ge 8) { $chkDone[$qi] = $true }
+        }
     }
     $fcTxt = (($fc.Keys | Sort-Object) | ForEach-Object { '[' + $_ + '项]×' + $fc[$_] }) -join '  '
     Write-Log ('  数据行字段数分布: ' + $(if ($fcTxt -ne '') { $fcTxt } else { '（无数据行）' }))
 
     # 找到列后，立即展示该列在前 3000 行里出现过的实际取值
-    foreach ($chk in @(
-        @('目标M', $cRqM), @('目标R', $cRqR), @('当前M', $cCuM), @('当前R', $cCuR),
-        @('状态M', $cStM), @('状态R', $cStR)
-    )) {
+    for ($qi = 0; $qi -lt $chkList.Count; $qi++) {
+        $chk = $chkList[$qi]
         if ([int]$chk[1] -lt 0) { continue }
-        $seen = @{}
-        $lim = [math]::Min(3000, $lines.Length - $dataStart)
-        for ($k2 = 0; $k2 -lt $lim; $k2++) {
-            $l2 = $lines[$dataStart + $k2]
-            if ($l2.Length -eq 0) { continue }
-            $t2v = Split-CsvLine $l2 $delimCh
-            if ($t2v.Length -le [int]$chk[1]) { continue }
-            $vv2 = Get-CanonVal $t2v[[int]$chk[1]]
-            if ($vv2 -eq '') { continue }
-            if (-not $seen.ContainsKey($vv2)) { $seen[$vv2] = 0 }
-            $seen[$vv2]++
-            if ($seen.Count -ge 8) { break }
-        }
+        $seen = $chkSeen[$qi]
         $txt = if ($seen.Count -gt 0) { (($seen.Keys | Sort-Object) -join ', ') } else { '（前3000行全空）' }
         Write-Log ('  ' + $chk[0] + ' 实际取值样本: ' + $txt)
     }
@@ -1991,8 +2079,8 @@ foreach ($fp in $files) {
 
         if ($nRows -gt 0 -and -not [double]::IsNaN($tFirst)) { $tFirst = [double]$tFirst } else { $tFirst = $null }
 
-        foreach ($sg in $segM) { [void]$stateSegs['中桥'].Add(@{ File=$sg.File; T0=$sg.T0; T1=$sg.T1; Val=$sg.Val; Sched=$sg.Sched; Cur=$sg.Cur }) }
-        foreach ($sg in $segR) { [void]$stateSegs['后桥'].Add(@{ File=$sg.File; T0=$sg.T0; T1=$sg.T1; Val=$sg.Val; Sched=$sg.Sched; Cur=$sg.Cur }) }
+        foreach ($sg in $segM) { [void]$stateSegs['中桥'].Add($sg) }
+        foreach ($sg in $segR) { [void]$stateSegs['后桥'].Add($sg) }
         function Convert-Ev {
             param($ev)
             $pd = @{}
