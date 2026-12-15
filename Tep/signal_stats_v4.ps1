@@ -562,8 +562,16 @@ public class Ev4 {
     public List<double> OccAdj = new List<double>();
     public List<double> OccIn  = new List<double>();
 }
+public class P4 {
+    public string File;                 // 来源文件
+    public string Kind;                 // 摘档/调速/进档
+    public double T0, T1;               // 脉冲起止
+    public int Tgt = int.MinValue;      // 脉冲开始时的目标档
+    public int Cur = int.MinValue;      // 脉冲开始时的当前档
+}
 public class Res4 {
     public List<Ev4> Events = new List<Ev4>();
+    public List<P4> Pulses = new List<P4>();   // 三个状态信号的全部脉冲（状态分段表用）
     public int DropNoPulse;             // 丢弃的纯档位跳变（三状态均无脉冲）次数
     public int Rows;
     public double TFirst = double.NaN, TLast = double.NaN;
@@ -641,16 +649,16 @@ public static class Core4 {
     // 事件入列：合并文件边界可能出现 target/current 跳变但三个状态信号都没有脉冲，
     // 这不是真实换挡（摘档/调速/进档时间全为 0），丢弃，避免产生虚假事件或污染真实事件。
     // 按时间窗把全局脉冲归属到事件：时长与"是否重复"同源，必然一致
-    static void AttrPulses(double T0, double T1, List<double[]> pulse, double open, double now,
+    static void AttrPulses(double T0, double T1, List<P4> pulse, double open, double now,
         int[] idx, List<double> occ, out double durMs) {
         durMs = 0.0;
         double tot = 0.0;
-        while (idx[0] < pulse.Count && pulse[idx[0]][1] <= T0) idx[0]++;
+        while (idx[0] < pulse.Count && pulse[idx[0]].T1 <= T0) idx[0]++;
         for (int k = idx[0]; k < pulse.Count; k++) {
-            double[] p = pulse[k];
-            if (p[0] >= T1) break;
-            double a = Math.Max(p[0], T0);
-            double b = Math.Min(p[1], T1);
+            P4 p = pulse[k];
+            if (p.T0 >= T1) break;
+            double a = Math.Max(p.T0, T0);
+            double b = Math.Min(p.T1, T1);
             if (b - a > 1e-9) { tot += b - a; occ.Add(b - a); }
         }
         if (open >= 0) {
@@ -660,7 +668,7 @@ public static class Core4 {
         }
         durMs = tot * 1000.0;
     }
-    static void AddEv(Res4 r, Ev4 ev, List<double[]> pulOut, List<double[]> pulAdj, List<double[]> pulIn,
+    static void AddEv(Res4 r, Ev4 ev, List<P4> pulOut, List<P4> pulAdj, List<P4> pulIn,
         double openOut, double openAdj, double openIn, int[] iOut, int[] iAdj, int[] iIn, double now) {
         if (ev == null) return;
         double T1 = ev.HasT1 ? ev.T1 : now;
@@ -699,10 +707,13 @@ public static class Core4 {
         double prevTs = double.NaN;
         Ev4 ev = null;
         // 全局脉冲表：与"事件"完全解耦（状态一变就记、记完清零）
-        List<double[]> pulOut = new List<double[]>();
-        List<double[]> pulAdj = new List<double[]>();
-        List<double[]> pulIn  = new List<double[]>();
+        List<P4> pulOut = new List<P4>();
+        List<P4> pulAdj = new List<P4>();
+        List<P4> pulIn  = new List<P4>();
         double openOut = -1.0, openAdj = -1.0, openIn = -1.0;   // 正在进行的脉冲起点(-1=无)
+        int openOutTgt = int.MinValue, openOutCur = int.MinValue;
+        int openAdjTgt = int.MinValue, openAdjCur = int.MinValue;
+        int openInTgt  = int.MinValue, openInCur  = int.MinValue;
         int[] iOut = new int[] { 0 }, iAdj = new int[] { 0 }, iIn = new int[] { 0 };   // 归属扫描游标
         double gapSec = (eventGap > 0.0) ? eventGap : 0.5;
 
@@ -719,9 +730,9 @@ public static class Core4 {
                         AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, ev.T1);
                         ev = null;
                     }
-                    if (openOut >= 0) { pulOut.Add(new double[] { openOut, prevTs }); openOut = -1.0; }
-                    if (openAdj >= 0) { pulAdj.Add(new double[] { openAdj, prevTs }); openAdj = -1.0; }
-                    if (openIn  >= 0) { pulIn.Add(new double[]  { openIn,  prevTs }); openIn  = -1.0; }
+                    if (openOut >= 0) { pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = prevTs, Tgt = openOutTgt, Cur = openOutCur }); openOut = -1.0; }
+                    if (openAdj >= 0) { pulAdj.Add(new P4 { Kind = "调速", T0 = openAdj, T1 = prevTs, Tgt = openAdjTgt, Cur = openAdjCur }); openAdj = -1.0; }
+                    if (openIn  >= 0) { pulIn.Add(new P4  { Kind = "进档", T0 = openIn,  T1 = prevTs, Tgt = openInTgt,  Cur = openInCur  }); openIn  = -1.0; }
                     prevOut = 0; prevAdj = 0; prevIn = 0;
                     target = int.MinValue; hasTarget = false; targetSeeded = false;
                     curr = int.MinValue; hasCurr = false;
@@ -766,9 +777,9 @@ public static class Core4 {
                         AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, prevTs);
                         ev = null;
                     }
-                    if (openOut >= 0) { pulOut.Add(new double[] { openOut, prevTs }); openOut = -1.0; }
-                    if (openAdj >= 0) { pulAdj.Add(new double[] { openAdj, prevTs }); openAdj = -1.0; }
-                    if (openIn  >= 0) { pulIn.Add(new double[]  { openIn,  prevTs }); openIn  = -1.0; }
+                    if (openOut >= 0) { pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = prevTs, Tgt = openOutTgt, Cur = openOutCur }); openOut = -1.0; }
+                    if (openAdj >= 0) { pulAdj.Add(new P4 { Kind = "调速", T0 = openAdj, T1 = prevTs, Tgt = openAdjTgt, Cur = openAdjCur }); openAdj = -1.0; }
+                    if (openIn  >= 0) { pulIn.Add(new P4  { Kind = "进档", T0 = openIn,  T1 = prevTs, Tgt = openInTgt,  Cur = openInCur  }); openIn  = -1.0; }
                     prevOut = 0; prevAdj = 0; prevIn = 0;
                     target = int.MinValue; hasTarget = false; targetSeeded = false;
                     curr = int.MinValue; hasCurr = false;
@@ -802,12 +813,21 @@ public static class Core4 {
                 }
 
                 // ---- 状态脉冲：全局记录，与事件无关（0→1 记起点，1→0 记一段）----
-                if (curOut == 1 && openOut < 0) { openOut = ts; }
-                else if (curOut == 0 && openOut >= 0) { pulOut.Add(new double[] { openOut, ts }); openOut = -1.0; }
-                if (curAdj == 1 && openAdj < 0) { openAdj = ts; }
-                else if (curAdj == 0 && openAdj >= 0) { pulAdj.Add(new double[] { openAdj, ts }); openAdj = -1.0; }
-                if (curIn == 1 && openIn < 0) { openIn = ts; }
-                else if (curIn == 0 && openIn >= 0) { pulIn.Add(new double[] { openIn, ts }); openIn = -1.0; }
+                if (curOut == 1 && openOut < 0) { openOut = ts; openOutTgt = target; openOutCur = curr; }
+                else if (curOut == 0 && openOut >= 0) {
+                    pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = ts, Tgt = openOutTgt, Cur = openOutCur });
+                    openOut = -1.0;
+                }
+                if (curAdj == 1 && openAdj < 0) { openAdj = ts; openAdjTgt = target; openAdjCur = curr; }
+                else if (curAdj == 0 && openAdj >= 0) {
+                    pulAdj.Add(new P4 { Kind = "调速", T0 = openAdj, T1 = ts, Tgt = openAdjTgt, Cur = openAdjCur });
+                    openAdj = -1.0;
+                }
+                if (curIn == 1 && openIn < 0) { openIn = ts; openInTgt = target; openInCur = curr; }
+                else if (curIn == 0 && openIn >= 0) {
+                    pulIn.Add(new P4 { Kind = "进档", T0 = openIn, T1 = ts, Tgt = openInTgt, Cur = openInCur });
+                    openIn = -1.0;
+                }
 
                 // ---- 事件关闭：终止状态归零不立即关，留 EventGap 容差窗口 ----
                 if (ev != null) {
@@ -838,14 +858,18 @@ public static class Core4 {
                 prevTs = ts;
             }
         }
-        if (openOut >= 0) { pulOut.Add(new double[] { openOut, double.IsNaN(r.TLast) ? openOut : r.TLast }); openOut = -1.0; }
-        if (openAdj >= 0) { pulAdj.Add(new double[] { openAdj, double.IsNaN(r.TLast) ? openAdj : r.TLast }); openAdj = -1.0; }
-        if (openIn  >= 0) { pulIn.Add(new double[]  { openIn,  double.IsNaN(r.TLast) ? openIn  : r.TLast }); openIn  = -1.0; }
+        double tEnd = double.IsNaN(r.TLast) ? 0.0 : r.TLast;
+        if (openOut >= 0) { pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = tEnd, Tgt = openOutTgt, Cur = openOutCur }); openOut = -1.0; }
+        if (openAdj >= 0) { pulAdj.Add(new P4 { Kind = "调速", T0 = openAdj, T1 = tEnd, Tgt = openAdjTgt, Cur = openAdjCur }); openAdj = -1.0; }
+        if (openIn  >= 0) { pulIn.Add(new P4  { Kind = "进档", T0 = openIn,  T1 = tEnd, Tgt = openInTgt,  Cur = openInCur  }); openIn  = -1.0; }
         if (ev != null) {
             ev.T1 = double.IsNaN(r.TLast) ? ev.T0 : r.TLast;
             ev.HasT1 = true; ev.Done = false;
             AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, ev.T1);
         }
+        foreach (P4 px in pulOut) { px.File = file; r.Pulses.Add(px); }
+        foreach (P4 px in pulAdj) { px.File = file; r.Pulses.Add(px); }
+        foreach (P4 px in pulIn)  { px.File = file; r.Pulses.Add(px); }
         return r;
     }
 }
@@ -858,6 +882,7 @@ catch { Fail ('C# 解析内核编译失败: ' + $_.Exception.Message) }
 # ============================================================================
 Enter-Phase 'PARSE'
 $allEvents = New-Object System.Collections.ArrayList
+$allPulses = New-Object System.Collections.ArrayList
 $fileInfo = New-Object System.Collections.ArrayList
 $badVals = @{}
 $nTotalRows = 0
@@ -965,6 +990,7 @@ foreach ($fp in $files) {
 
     $r = [Core4]::Run($srcPath, $encInfo.EncObj, $dataStart, $delimCh, $cTime, $cTgt, $cCur, $cOut, $cAdj, $cIn, $fi.Name, $gearDict, [double]$Cfg.EventGap)
     foreach ($ev in $r.Events) { [void]$allEvents.Add($ev) }
+    foreach ($pu in $r.Pulses) { [void]$allPulses.Add($pu) }
     foreach ($k in $r.BadVals.Keys) {
         if (-not $badVals.ContainsKey($k)) { $badVals[$k] = 0 }
         $badVals[$k] = [int]$badVals[$k] + [int]$r.BadVals[$k]
@@ -1060,7 +1086,7 @@ Exit-Phase
 #  六、WRITE：写 xlsx
 # ============================================================================
 Enter-Phase 'WRITE'
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '汇总统计', '文件清单', '数据校验')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '状态分段', '汇总统计', '文件清单', '数据校验')
 $sheetNo = 1
 
 # ---- sheet1 换挡事件 ----
@@ -1081,6 +1107,24 @@ foreach ($ev in $evList) {
     )
 }
 Close-SheetXml -Sheet $sh1
+$sheetNo++
+
+# ---- sheet 状态分段：三个状态信号的每一段脉冲 + 该时刻的档位 ----
+$shSeg = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(24, 14, 14, 12, 10, 10, 10)
+Add-SheetRow -Sheet $shSeg -Bold $true -Values @('文件', '起始(s)', '结束(s)', '持续(ms)', '信号', '目标档', '当前档')
+foreach ($pu in @($allPulses | Sort-Object @{ Expression = { [string]$_.File } }, @{ Expression = { [double]$_.T0 } })) {
+    $tgtTxt = if ([int]$pu.Tgt -eq [int]::MinValue) { '?' } else { Get-GearText ([int]$pu.Tgt) }
+    $curTxt = if ([int]$pu.Cur -eq [int]::MinValue) { '?' } else { Get-GearText ([int]$pu.Cur) }
+    Add-SheetRow -Sheet $shSeg -Bold $false -Values @(
+        [string]$pu.File,
+        [double][math]::Round([double]$pu.T0, 6),
+        [double][math]::Round([double]$pu.T1, 6),
+        [double][math]::Round(([double]$pu.T1 - [double]$pu.T0) * 1000.0, 1),
+        [string]$pu.Kind,
+        $tgtTxt, $curTxt
+    )
+}
+Close-SheetXml -Sheet $shSeg
 $sheetNo++
 
 # ---- sheet2 汇总统计：只比较 1<->2 档相互转换，按文件类别（绿控 / merge）分组 ----
