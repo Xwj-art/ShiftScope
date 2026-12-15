@@ -1057,6 +1057,9 @@ foreach ($ev in $allEvents) {
         POut = $(if ($hasOut) { [double]$ev.DurOut } else { 0.0 })
         PAdj = $(if ($hasAdj) { [double]$ev.DurAdj } else { 0.0 })
         PIn  = $(if ($hasIn)  { [double]$ev.DurIn }  else { 0.0 })
+        OccOutMs = @($ev.OccOut | ForEach-Object { [double]$_ * 1000.0 })
+        OccAdjMs = @($ev.OccAdj | ForEach-Object { [double]$_ * 1000.0 })
+        OccInMs  = @($ev.OccIn  | ForEach-Object { [double]$_ * 1000.0 })
         HasOut = $hasOut; HasAdj = $hasAdj; HasIn = $hasIn; Done = [bool]$ev.Done
         Retries = [int]$ev.Retries
         DupText = $(
@@ -1156,9 +1159,10 @@ function Write-CmpRow {
     $iList = New-Object System.Collections.ArrayList
     $lim = [double]$Cfg.MaxPhaseMs
     foreach ($e in $Evs) {
-        if ($e.HasOut -and [double]$e.POut -le $lim) { [void]$oList.Add([double]$e.POut) }
-        if ($e.HasAdj -and [double]$e.PAdj -le $lim) { [void]$aList.Add([double]$e.PAdj) }
-        if ($e.HasIn  -and [double]$e.PIn  -le $lim) { [void]$iList.Add([double]$e.PIn)  }
+        # 按"单次脉冲"统计：一次事件里重复出现多次的，每一次都算一个样本
+        foreach ($v in $e.OccOutMs) { if ([double]$v -gt 0.05 -and [double]$v -le $lim) { [void]$oList.Add([double]$v) } }
+        foreach ($v in $e.OccAdjMs) { if ([double]$v -gt 0.05 -and [double]$v -le $lim) { [void]$aList.Add([double]$v) } }
+        foreach ($v in $e.OccInMs)  { if ([double]$v -gt 0.05 -and [double]$v -le $lim) { [void]$iList.Add([double]$v)  } }
     }
     $so = Get-Stat3 $oList; $sa = Get-Stat3 $aList; $si = Get-Stat3 $iList
     $vals = @($Cls, $Lbl, [int]@($Evs).Count)
