@@ -291,6 +291,7 @@ $Cfg = @{
     ColInGear = 'ETC7_InGearStatus'
     EventGap  = 0.5
     MaxPhaseMs = 800
+    MinPhaseMs = 5
     GearMap   = @{
         '-1' = -1; '0' = 0; '1' = 1; '2' = 2
         '124' = -1; '125' = 0; '126' = 1; '127' = 2
@@ -332,6 +333,10 @@ if (Test-Path -LiteralPath $cfgPath) {
             $gv = 0.0
             if ([double]::TryParse($val, [ref]$gv) -and $gv -gt 0) { $Cfg.MaxPhaseMs = $gv }
             else { $badCfg++; Write-Log ('  MaxPhaseMs 无效，已忽略: ' + $val) 'WARN' }
+        } elseif ($key -eq 'MinPhaseMs') {
+            $gv = 0.0
+            if ([double]::TryParse($val, [ref]$gv) -and $gv -ge 0) { $Cfg.MinPhaseMs = $gv }
+            else { $badCfg++; Write-Log ('  MinPhaseMs 无效，已忽略: ' + $val) 'WARN' }
         } else {
             $badCfg++
             Write-Log ('  未知配置项，已忽略: ' + $key) 'WARN'
@@ -653,15 +658,20 @@ public static class Core4 {
     }
     // 事件入列：合并文件边界可能出现 target/current 跳变但三个状态信号都没有脉冲，
     // 这不是真实换挡（摘档/调速/进档时间全为 0），丢弃，避免产生虚假事件或污染真实事件。
+    // 最小脉冲门槛（ms）：状态信号的单点毛刺（如 0.4~1.1ms）不算一段
+    public static double MinPulseMs = 5.0;
     // 按时间窗把全局脉冲归属到事件：时长与"是否重复"同源，必然一致
     static void AttrPulses(double T0, double T1, List<P4> pulse, double open, double now,
         int[] idx, List<double> occ, out double durMs) {
         durMs = 0.0;
         double tot = 0.0;
+        double minSec = MinPulseMs / 1000.0;
         while (idx[0] < pulse.Count && pulse[idx[0]].T1 <= T0) idx[0]++;
         for (int k = idx[0]; k < pulse.Count; k++) {
             P4 p = pulse[k];
             if (p.T0 >= T1) break;
+            double puD = p.T1 - p.T0;
+            if (puD < minSec) continue;                 // 毛刺：忽略整段
             double a = Math.Max(p.T0, T0);
             double b = Math.Min(p.T1, T1);
             if (b - a > 1e-9) { tot += b - a; occ.Add(b - a); }
@@ -669,7 +679,7 @@ public static class Core4 {
         if (open >= 0) {
             double a = Math.Max(open, T0);
             double b = Math.Min(now, T1);
-            if (b - a > 1e-9) { tot += b - a; occ.Add(b - a); }
+            if ((now - open) >= minSec && b - a > 1e-9) { tot += b - a; occ.Add(b - a); }
         }
         durMs = tot * 1000.0;
     }
@@ -993,6 +1003,7 @@ foreach ($fp in $files) {
         continue
     }
 
+    [Core4]::MinPulseMs = [double]$Cfg.MinPhaseMs
     $r = [Core4]::Run($srcPath, $encInfo.EncObj, $dataStart, $delimCh, $cTime, $cTgt, $cCur, $cOut, $cAdj, $cIn, $fi.Name, $gearDict, [double]$Cfg.EventGap)
     foreach ($ev in $r.Events) { [void]$allEvents.Add($ev) }
     foreach ($pu in $r.Pulses) { [void]$allPulses.Add($pu) }
@@ -1120,7 +1131,7 @@ $sheetNo++
 # ---- sheet 状态分段：三个状态信号的每一段脉冲 + 该时刻的档位 ----
 $shSeg = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(24, 14, 14, 12, 10, 10, 10)
 Add-SheetRow -Sheet $shSeg -Bold $true -Values @('文件', '起始(s)', '结束(s)', '持续(ms)', '信号', '目标档', '当前档')
-foreach ($pu in @($allPulses | Sort-Object @{ Expression = { [string]$_.File } }, @{ Expression = { [double]$_.T0 } })) {
+foreach ($pu in @($allPulses | Where-Object { (([double]$_.T1 - [double]$_.T0) * 1000.0) -ge [double]$Cfg.MinPhaseMs } | Sort-Object @{ Expression = { [string]$_.File } }, @{ Expression = { [double]$_.T0 } })) {
     $tgtTxt = if ([int]$pu.Tgt -eq [int]::MinValue) { '?' } else { Get-GearText ([int]$pu.Tgt) }
     $curTxt = if ([int]$pu.Cur -eq [int]::MinValue) { '?' } else { Get-GearText ([int]$pu.Cur) }
     Add-SheetRow -Sheet $shSeg -Bold $false -Values @(
