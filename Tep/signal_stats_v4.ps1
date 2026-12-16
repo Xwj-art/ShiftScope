@@ -292,6 +292,9 @@ $Cfg = @{
     EventGap  = 0.5
     MaxPhaseMs = 800
     MinPhaseMs = 5
+    AbnOutMs = 300
+    AbnAdjMs = 500
+    AbnInMs  = 300
     GearMap   = @{
         '-1' = -1; '0' = 0; '1' = 1; '2' = 2
         '124' = -1; '125' = 0; '126' = 1; '127' = 2
@@ -337,6 +340,10 @@ if (Test-Path -LiteralPath $cfgPath) {
             $gv = 0.0
             if ([double]::TryParse($val, [ref]$gv) -and $gv -ge 0) { $Cfg.MinPhaseMs = $gv }
             else { $badCfg++; Write-Log ('  MinPhaseMs 无效，已忽略: ' + $val) 'WARN' }
+        } elseif ($key -eq 'AbnOutMs' -or $key -eq 'AbnAdjMs' -or $key -eq 'AbnInMs') {
+            $gv = 0.0
+            if ([double]::TryParse($val, [ref]$gv) -and $gv -gt 0) { $Cfg[$key] = $gv }
+            else { $badCfg++; Write-Log ('  ' + $key + ' 无效，已忽略: ' + $val) 'WARN' }
         } else {
             $badCfg++
             Write-Log ('  未知配置项，已忽略: ' + $key) 'WARN'
@@ -1137,6 +1144,22 @@ foreach ($ev in $evList) {
         if ($s3 -gt $durMs2 + 1.0) { $sumExceed++ }
     }
 }
+# ---- 异常事件：1<->2 档之间换挡，任一阶段超阈值 ----
+$abnList = New-Object System.Collections.ArrayList
+foreach ($ev in $evList) {
+    $f2 = [int]$ev.From; $t2 = [int]$ev.To
+    if (-not ((($f2 -eq 1) -and ($t2 -eq 2)) -or (($f2 -eq 2) -and ($t2 -eq 1)))) { continue }
+    $why = New-Object System.Collections.ArrayList
+    if ([double]$ev.POut -gt [double]$Cfg.AbnOutMs) { [void]$why.Add('摘档>' + $Cfg.AbnOutMs + 'ms') }
+    if ([double]$ev.PAdj -gt [double]$Cfg.AbnAdjMs) { [void]$why.Add('调速>' + $Cfg.AbnAdjMs + 'ms') }
+    if ([double]$ev.PIn  -gt [double]$Cfg.AbnInMs)  { [void]$why.Add('进档>' + $Cfg.AbnInMs + 'ms') }
+    if ($why.Count -gt 0) {
+        [void]$abnList.Add(@{ File = [string]$ev.File; T0 = [double]$ev.T0; T1 = $ev.T1
+            Lbl = [string]$ev.Lbl; POut = [double]$ev.POut; PAdj = [double]$ev.PAdj; PIn = [double]$ev.PIn
+            Why = ($why -join '; ') })
+    }
+}
+Write-Log ('  异常事件(1<->2档超阈值): ' + $abnList.Count + ' 条')
 Write-Log ('  有效事件: ' + $evList.Count + ' 条  未按终止状态关闭: ' + $incompleteCnt + ' 条')
 Exit-Phase
 
@@ -1144,7 +1167,7 @@ Exit-Phase
 #  六、WRITE：写 xlsx
 # ============================================================================
 Enter-Phase 'WRITE'
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '状态分段', '汇总统计', '文件清单', '数据校验')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '状态分段', '汇总统计', '文件清单', '异常事件', '数据校验')
 $sheetNo = 1
 
 # ---- sheet1 换挡事件 ----
@@ -1252,6 +1275,24 @@ foreach ($f2 in $fileInfo) {
 Close-SheetXml -Sheet $sh3
 $sheetNo++
 
+# ---- sheet 异常事件 ----
+$shAbn = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6, 24, 12, 12, 12, 10, 10, 10, 40)
+Add-SheetRow -Sheet $shAbn -Bold $true -Values @('序号', '文件名', '起始(s)', '结束(s)', '换挡事件', '摘档(ms)', '调速(ms)', '进档(ms)', '异常项')
+$abnSeq = 0
+foreach ($a in $abnList) {
+    $abnSeq++
+    Add-SheetRow -Sheet $shAbn -Bold $false -Values @(
+        [int]$abnSeq, [string]$a.File,
+        [double][math]::Round([double]$a.T0, 6),
+        $(if ($null -ne $a.T1) { [double][math]::Round([double]$a.T1, 6) } else { '' }),
+        [string]$a.Lbl,
+        (Fmt-Ms ([double]$a.POut)), (Fmt-Ms ([double]$a.PAdj)), (Fmt-Ms ([double]$a.PIn)),
+        [string]$a.Why
+    )
+}
+Close-SheetXml -Sheet $shAbn
+$sheetNo++
+
 # ---- sheet4 数据校验 ----
 $sh4 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(30, 24, 10)
 Add-SheetRow -Sheet $sh4 -Bold $true -Values @('项目', '值')
@@ -1263,6 +1304,7 @@ Add-SheetRow -Sheet $sh4 -Bold $false -Values @('未识别档位取值(次)', [i
 Add-SheetRow -Sheet $sh4 -Bold $false -Values @('未识别状态取值(次)', [int]$badStatus)
 Add-SheetRow -Sheet $sh4 -Bold $false -Values @('未按终止状态关闭的事件', [int]$incompleteCnt)
 Add-SheetRow -Sheet $sh4 -Bold $false -Values @('阶段合计超过事件时长(次)', [int]$sumExceed)
+Add-SheetRow -Sheet $sh4 -Bold $false -Values @('异常事件(1<->2档超阈值)', [int]$abnList.Count)
 Add-SheetRow -Sheet $sh4 -Bold $false -Values @('')
 Add-SheetRow -Sheet $sh4 -Bold $true -Values @('未识别取值明细', '原始值', '次数')
 if ($badVals.Count -eq 0) {
