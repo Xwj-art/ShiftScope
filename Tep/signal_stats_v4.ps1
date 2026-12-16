@@ -292,9 +292,9 @@ $Cfg = @{
     EventGap  = 0.5
     MaxPhaseMs = 800
     MinPhaseMs = 5
-    AbnOutMs = 300
-    AbnAdjMs = 500
-    AbnInMs  = 300
+    AbnOutMs = 305
+    AbnAdjMs = 505
+    AbnInMs  = 305
     GearMap   = @{
         '-1' = -1; '0' = 0; '1' = 1; '2' = 2
         '124' = -1; '125' = 0; '126' = 1; '127' = 2

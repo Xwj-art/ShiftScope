@@ -38,6 +38,6 @@ GearMap.251 = -2
 GearMap.255 = -2
 
 # ---- 异常事件阈值（仅 1<->2 档之间换挡，任意一项满足即记异常）----
-AbnOutMs = 300
-AbnAdjMs = 500
-AbnInMs  = 300
+AbnOutMs = 305
+AbnAdjMs = 505
+AbnInMs  = 305
