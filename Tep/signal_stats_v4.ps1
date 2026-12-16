@@ -689,28 +689,48 @@ public static class Core4 {
     }
     // 扫描结束后：把每个脉冲整体归属到"重叠最多"的那个事件
     // （不再按时间窗切割 —— 跨边界的 100ms 脉冲不会被切成 1ms 碎片）
-    static void AssignPulses(Res4 r) {
-        foreach (Ev4 e in r.Events) {
-            e.DurOut = 0.0; e.DurAdj = 0.0; e.DurIn = 0.0;
-            e.OccOut.Clear(); e.OccAdj.Clear(); e.OccIn.Clear();
-        }
+    // 由"状态分段"（脉冲）直接组装换挡事件：
+    //   段与段间隔 > EventGap 断开为一组；一组 = 一次换挡事件
+    static void BuildEvents(Res4 r, double gapSec, double tLast) {
+        r.Events.Clear();
+        List<P4> all = new List<P4>();
         foreach (P4 p in r.Pulses) {
-            double dur = p.T1 - p.T0;
-            if (dur * 1000.0 < MinPulseMs) continue;      // 毛刺
-            Ev4 best = null; double bestOv = 0.0;
-            foreach (Ev4 e in r.Events) {
-                double a = Math.Max(p.T0, e.T0);
-                double b = Math.Min(p.T1, e.T1);
-                if (b > a) { double ov = b - a; if (ov > bestOv) { bestOv = ov; best = e; } }
-            }
-            if (best == null) continue;
-            if (p.Kind == "摘档") { best.DurOut += dur * 1000.0; best.OccOut.Add(dur); }
-            else if (p.Kind == "调速") { best.DurAdj += dur * 1000.0; best.OccAdj.Add(dur); }
-            else if (p.Kind == "进档") { best.DurIn += dur * 1000.0; best.OccIn.Add(dur); }
+            if ((p.T1 - p.T0) * 1000.0 >= MinPulseMs) all.Add(p);
         }
-        for (int i = r.Events.Count - 1; i >= 0; i--) {
-            Ev4 e = r.Events[i];
-            if (e.DurOut + e.DurAdj + e.DurIn <= 0.0) { r.Events.RemoveAt(i); r.DropNoPulse++; }
+        all.Sort(delegate(P4 a, P4 b) { return a.T0.CompareTo(b.T0); });
+        int i = 0;
+        int prevToG = int.MinValue;
+        while (i < all.Count) {
+            List<P4> grp = new List<P4>();
+            double gT1 = all[i].T1;
+            grp.Add(all[i]); i++;
+            while (i < all.Count && all[i].T0 - gT1 <= gapSec) {
+                grp.Add(all[i]);
+                if (all[i].T1 > gT1) gT1 = all[i].T1;
+                i++;
+            }
+            int toG = grp[grp.Count - 1].Tgt;
+            if (toG == int.MinValue) toG = 0;
+            int fromG = prevToG;
+            if (fromG == int.MinValue) {
+                fromG = grp[0].Cur;
+                if (fromG == int.MinValue) fromG = toG;
+            }
+            Ev4 e = new Ev4();
+            e.File = grp[0].File == null ? "" : grp[0].File;
+            e.T0 = grp[0].T0; e.T1 = gT1; e.HasT1 = true;
+            e.FromG = fromG; e.ToG = toG;
+            int termCnt = 0;
+            foreach (P4 p2 in grp) {
+                double d = p2.T1 - p2.T0;
+                if (p2.Kind == "摘档") { e.DurOut += d * 1000.0; e.OccOut.Add(d); if (toG == 0) termCnt++; }
+                else if (p2.Kind == "调速") { e.DurAdj += d * 1000.0; e.OccAdj.Add(d); }
+                else if (p2.Kind == "进档") { e.DurIn += d * 1000.0; e.OccIn.Add(d); if (toG != 0) termCnt++; }
+            }
+            e.TermPulses = termCnt;
+            e.Retries = termCnt > 1 ? termCnt - 1 : 0;
+            e.Done = (gT1 < tLast - 1e-9);
+            if (e.DurOut + e.DurAdj + e.DurIn > 0.0) { r.Events.Add(e); prevToG = toG; }
         }
     }
     static void PickCols(string line, char delim, bool[] want, string[] tok) {
@@ -903,7 +923,7 @@ public static class Core4 {
         foreach (P4 px in pulOut) { px.File = file; r.Pulses.Add(px); }
         foreach (P4 px in pulAdj) { px.File = file; r.Pulses.Add(px); }
         foreach (P4 px in pulIn)  { px.File = file; r.Pulses.Add(px); }
-        AssignPulses(r);
+        BuildEvents(r, gapSec, double.IsNaN(r.TLast) ? 0.0 : r.TLast);
         return r;
     }
 }
