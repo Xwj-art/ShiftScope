@@ -683,15 +683,35 @@ public static class Core4 {
         }
         durMs = tot * 1000.0;
     }
-    static void AddEv(Res4 r, Ev4 ev, List<P4> pulOut, List<P4> pulAdj, List<P4> pulIn,
-        double openOut, double openAdj, double openIn, int[] iOut, int[] iAdj, int[] iIn, double now) {
+    static void AddEv(Res4 r, Ev4 ev) {
         if (ev == null) return;
-        double T1 = ev.HasT1 ? ev.T1 : now;
-        AttrPulses(ev.T0, T1, pulOut, openOut, now, iOut, ev.OccOut, out ev.DurOut);
-        AttrPulses(ev.T0, T1, pulAdj, openAdj, now, iAdj, ev.OccAdj, out ev.DurAdj);
-        AttrPulses(ev.T0, T1, pulIn,  openIn,  now, iIn,  ev.OccIn,  out ev.DurIn);
-        if (ev.DurOut + ev.DurAdj + ev.DurIn <= 0.0) { r.DropNoPulse++; return; }
         r.Events.Add(ev);
+    }
+    // 扫描结束后：把每个脉冲整体归属到"重叠最多"的那个事件
+    // （不再按时间窗切割 —— 跨边界的 100ms 脉冲不会被切成 1ms 碎片）
+    static void AssignPulses(Res4 r) {
+        foreach (Ev4 e in r.Events) {
+            e.DurOut = 0.0; e.DurAdj = 0.0; e.DurIn = 0.0;
+            e.OccOut.Clear(); e.OccAdj.Clear(); e.OccIn.Clear();
+        }
+        foreach (P4 p in r.Pulses) {
+            double dur = p.T1 - p.T0;
+            if (dur * 1000.0 < MinPulseMs) continue;      // 毛刺
+            Ev4 best = null; double bestOv = 0.0;
+            foreach (Ev4 e in r.Events) {
+                double a = Math.Max(p.T0, e.T0);
+                double b = Math.Min(p.T1, e.T1);
+                if (b > a) { double ov = b - a; if (ov > bestOv) { bestOv = ov; best = e; } }
+            }
+            if (best == null) continue;
+            if (p.Kind == "摘档") { best.DurOut += dur * 1000.0; best.OccOut.Add(dur); }
+            else if (p.Kind == "调速") { best.DurAdj += dur * 1000.0; best.OccAdj.Add(dur); }
+            else if (p.Kind == "进档") { best.DurIn += dur * 1000.0; best.OccIn.Add(dur); }
+        }
+        for (int i = r.Events.Count - 1; i >= 0; i--) {
+            Ev4 e = r.Events[i];
+            if (e.DurOut + e.DurAdj + e.DurIn <= 0.0) { r.Events.RemoveAt(i); r.DropNoPulse++; }
+        }
     }
     static void PickCols(string line, char delim, bool[] want, string[] tok) {
         for (int w = 0; w < want.Length; w++) if (want[w]) tok[w] = null;
@@ -742,7 +762,7 @@ public static class Core4 {
                     if (ev != null) {
                         ev.T1 = double.IsNaN(prevTs) ? ev.T0 : prevTs;
                         ev.HasT1 = true; ev.Done = false;
-                        AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, ev.T1);
+                        AddEv(r, ev);
                         ev = null;
                     }
                     if (openOut >= 0) { pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = prevTs, Tgt = openOutTgt, Cur = openOutCur }); openOut = -1.0; }
@@ -789,7 +809,7 @@ public static class Core4 {
                 if (!double.IsNaN(prevTs) && ts + 1e-9 < prevTs) {
                     if (ev != null) {
                         ev.T1 = prevTs; ev.HasT1 = true; ev.Done = false;
-                        AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, prevTs);
+                        AddEv(r, ev);
                         ev = null;
                     }
                     if (openOut >= 0) { pulOut.Add(new P4 { Kind = "摘档", T0 = openOut, T1 = prevTs, Tgt = openOutTgt, Cur = openOutCur }); openOut = -1.0; }
@@ -817,8 +837,7 @@ public static class Core4 {
                         if (ev != null) {
                             // 有新目标档：前一事件按当前时刻截断入列
                             ev.T1 = ts; ev.HasT1 = true; ev.Done = false;
-                            AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn,
-                                  iOut, iAdj, iIn, ts); ev = null;
+                            AddEv(r, ev); ev = null;
                         }
                         int from = hasCurr ? curr : target;
                         ev = new Ev4();
@@ -864,8 +883,7 @@ public static class Core4 {
                     // 归零窗口超时 -> 真正关闭事件
                     if (ev.HasZero && (ts - ev.ZeroStart) > gapSec) {
                         ev.Done = true;   // 按终止状态正常关闭
-                        AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn,
-                              iOut, iAdj, iIn, ts); ev = null;
+                        AddEv(r, ev); ev = null;
                     }
                 }
 
@@ -880,11 +898,12 @@ public static class Core4 {
         if (ev != null) {
             ev.T1 = double.IsNaN(r.TLast) ? ev.T0 : r.TLast;
             ev.HasT1 = true; ev.Done = false;
-            AddEv(r, ev, pulOut, pulAdj, pulIn, openOut, openAdj, openIn, iOut, iAdj, iIn, ev.T1);
+            AddEv(r, ev);
         }
         foreach (P4 px in pulOut) { px.File = file; r.Pulses.Add(px); }
         foreach (P4 px in pulAdj) { px.File = file; r.Pulses.Add(px); }
         foreach (P4 px in pulIn)  { px.File = file; r.Pulses.Add(px); }
+        AssignPulses(r);
         return r;
     }
 }
