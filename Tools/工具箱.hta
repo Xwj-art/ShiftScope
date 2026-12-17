@@ -1,0 +1,1100 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<title>脚本工具箱</title>
+<HTA:APPLICATION
+  ID="ToolBox"
+  APPLICATIONNAME="脚本工具箱"
+  VERSION="5.0"
+  BORDER="thin"
+  BORDERSTYLE="normal"
+  CAPTION="yes"
+  ICON=""
+  MAXIMIZEBUTTON="yes"
+  MINIMIZEBUTTON="yes"
+  SHOWINTASKBAR="yes"
+  SINGLEINSTANCE="yes"
+  SYSMENU="yes"
+  WINDOWSTATE="normal"
+  SCROLL="auto"
+  SELECTION="no"
+  CONTEXTMENU="no"
+>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px; color: #1D2129; background: #FFFFFF;
+    min-width: 1120px; overflow-y: auto; overflow-x: auto;
+  }
+  .wrap { width: 100%; max-width: 1280px; margin-left: auto; margin-right: auto; padding-left: 32px; padding-right: 32px; }
+  .app { height: 780px; }
+
+  /* ---------- 顶栏 ---------- */
+  .nav { height: 60px; border-bottom: 1px solid #E5E6EB; background: #FFFFFF; }
+  .nav-in { height: 100%; display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; font-size: 15px; font-weight: 600; color: #0B0B0F; letter-spacing: 0.02em; }
+  .mark {
+    width: 22px; height: 22px; margin-right: 10px; border-radius: 3px; background: #325AB4;
+    text-align: center; line-height: 22px; white-space: nowrap;
+  }
+  .mark i { display: inline-block; width: 2px; margin: 0 1px; background: #FFFFFF; vertical-align: middle; border-radius: 1px; }
+  .mark i.m1 { height: 7px; }
+  .mark i.m2 { height: 12px; }
+  .mark i.m3 { height: 9px; }
+  .mark i.m4 { height: 14px; }
+  .nav-meta { font-size: 12px; color: #86909C; }
+
+  /* ---------- 标题 ---------- */
+  .hero { padding: 32px 0 20px; }
+  .hero h1 { margin: 0; font-size: 30px; font-weight: 700; letter-spacing: 0.01em; color: #0B0B0F; line-height: 1.25; }
+  .hero p { margin: 8px 0 0; font-size: 14px; color: #4E5969; line-height: 1.6; }
+
+  /* ---------- 数据文件夹 ---------- */
+  .folder { padding-bottom: 18px; }
+  .folder-row { display: flex; align-items: center; }
+  .folder-row label { flex: 0 0 auto; margin-right: 6px; font-size: 13px; font-weight: 500; color: #0B0B0F; }
+  .input {
+    flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 12px;
+    font: inherit; font-size: 13px; color: #1D2129; background: #FFFFFF;
+    border: 1px solid #DCDFE6; border-radius: 4px; outline: none;
+  }
+  .input:focus { border-color: #325AB4; box-shadow: 0 0 0 2px rgba(50, 90, 180, 0.12); }
+  .folder-row .btn { margin-left: 8px; }
+
+  .btn {
+    flex: 0 0 auto; height: 38px; padding: 0 18px; border-radius: 4px; cursor: pointer;
+    font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap;
+    border: 1px solid transparent; background: #FFFFFF;
+  }
+  .btn.primary { background: #325AB4; border-color: #325AB4; color: #FFFFFF; }
+  .btn.primary:hover { background: #274A96; border-color: #274A96; }
+  .btn.ghost { background: #FFFFFF; border-color: #DCDFE6; color: #1D2129; }
+  .btn.ghost:hover { border-color: #325AB4; color: #325AB4; }
+  .btn.sm { height: 36px; padding: 0 18px; }
+  .btn.off { background: #C9CDD4; border-color: #C9CDD4; color: #FFFFFF; cursor: default; }
+  .btn.off:hover { background: #C9CDD4; border-color: #C9CDD4; color: #FFFFFF; }
+
+  .status { margin: 9px 0 0; font-size: 12px; color: #4E5969; line-height: 1.5; }
+  .status .dot {
+    display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 2px;
+    border-radius: 50%; background: #C9CDD4;
+  }
+  .status.ok .dot { background: #00B42A; }
+  .status.warn { color: #B45309; }
+  .status.warn .dot { background: #D25F00; }
+  .status.err { color: #CB2634; }
+  .status.err .dot { background: #CB2634; }
+
+  /* ---------- 三栏 ---------- */
+  .grid {
+    display: flex; align-items: flex-start;
+    border-top: 1px solid #E5E6EB; border-bottom: 1px solid #E5E6EB;
+    height: 560px;
+  }
+  .col { position: relative; padding: 26px 30px 86px; height: 558px; }
+  .col + .col { border-left: 1px solid #E5E6EB; }
+  .col-1 { flex: 0 0 300px; width: 300px; padding-left: 0; }
+  .col-2 { flex: 1 1 auto; min-width: 0; }
+  .col-3 { flex: 0 0 340px; width: 340px; padding-right: 0; }
+
+  .sec-head { font-size: 12px; line-height: 18px; }
+  .sec-no { font-weight: 600; color: #325AB4; letter-spacing: 0.06em; margin-right: 8px; }
+  .sec-cat { color: #86909C; }
+  .col h2 { margin: 8px 0 0; font-size: 19px; font-weight: 600; color: #0B0B0F; line-height: 1.4; }
+  .desc { margin: 10px 0 18px; font-size: 13px; line-height: 1.75; color: #4E5969; }
+  .desc b { color: #0B0B0F; font-weight: 600; }
+
+  .steps { list-style: none; margin: 0 0 18px; padding: 0; font-size: 13px; line-height: 1.75; color: #4E5969; }
+  .steps li { display: flex; margin-bottom: 6px; }
+  .steps .n { flex: 0 0 16px; color: #B8BEC9; }
+  .output-box { background: #F7F8FA; border-radius: 4px; padding: 12px 14px; }
+  .ob-label { font-size: 11px; color: #86909C; letter-spacing: 0.04em; }
+  .ob-path { margin-top: 4px; font-size: 13px; color: #1D2129; font-family: Consolas, "Courier New", monospace; }
+  .ob-path b { color: #325AB4; font-weight: 600; }
+  .ob-sub { margin-top: 6px; font-size: 11.5px; color: #86909C; line-height: 1.6; }
+
+  /* ---------- 列表 ---------- */
+  .list-toolbar { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; }
+  .count { font-size: 12.5px; font-weight: 500; color: #0B0B0F; }
+  .count b { font-weight: 600; }
+  .actions { flex: 0 0 auto; }
+  .lnk { font-size: 12px; color: #325AB4; margin-left: 14px; cursor: pointer; }
+  .lnk:hover { text-decoration: underline; }
+
+  .list {
+    overflow-y: auto; background: #FFFFFF; border-top: 1px solid #F0F1F5;
+    scrollbar-face-color: #C9CDD4; scrollbar-track-color: #F7F8FA; scrollbar-arrow-color: #86909C;
+  }
+  .row {
+    display: flex; align-items: center; height: 36px; padding: 0 6px;
+    border-bottom: 1px solid #F0F1F5; cursor: pointer; font-size: 13px; color: #1D2129;
+  }
+  .row:hover { background: #FAFBFC; }
+  .row.on { background: #F5F8FE; }
+  .row.on:hover { background: #EEF3FB; }
+  .cb {
+    flex: 0 0 15px; position: relative; width: 15px; height: 15px; margin-right: 9px;
+    background: #FFFFFF; border: 1px solid #C9CDD4; border-radius: 2px;
+  }
+  .row.on .cb { background: #325AB4; border-color: #325AB4; }
+  .row.on .cb:after {
+    content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 7px;
+    border: solid #FFFFFF; border-width: 0 2px 2px 0;
+    -ms-transform: rotate(45deg); transform: rotate(45deg);
+  }
+  .idx { flex: 0 0 24px; font-size: 11px; color: #B8BEC9; }
+  .name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tag { flex: 0 0 auto; margin-left: 8px; font-size: 10px; color: #86909C; letter-spacing: 0.04em; }
+  .size { flex: 0 0 auto; width: 64px; text-align: right; font-size: 12px; color: #86909C; font-family: Consolas, "Courier New", monospace; }
+
+  .list-meta { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; font-size: 12px; color: #4E5969; line-height: 18px; }
+  .list-meta b { color: #0B0B0F; font-weight: 600; }
+  .list-meta .out { color: #86909C; }
+  .list-meta .out b { color: #4E5969; font-weight: 500; }
+
+  .empty { padding: 44px 12px; text-align: center; color: #86909C; font-size: 12.5px; line-height: 1.9; }
+
+  .sec-foot {
+    position: absolute; left: 30px; right: 30px; bottom: 22px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .col-1 .sec-foot { left: 0; right: 0; }
+  .col-3 .sec-foot { right: 0; }
+  .hint { flex: 1 1 auto; padding-right: 12px; font-size: 12px; line-height: 1.5; color: #4E5969; }
+  .hint.err { color: #CB2634; }
+
+  /* ---------- 页脚 ---------- */
+  .foot { padding-top: 16px; padding-bottom: 22px; font-size: 12px; line-height: 1.8; color: #86909C; }
+  .foot b { color: #4E5969; font-weight: 500; }
+
+  /* ---------- 文件夹选择弹窗 ---------- */
+  .mask {
+    position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 200;
+    background: rgba(15, 23, 42, 0.45);
+  }
+  .modal {
+    position: absolute; left: 100px; top: 60px; width: 720px; height: 520px;
+    background: #FFFFFF; border: 1px solid #E5E6EB; border-radius: 6px; overflow: hidden;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.14);
+  }
+  .m-hd { padding: 18px 24px 14px; display: flex; align-items: flex-start; justify-content: space-between; }
+  .m-hd h3 { margin: 0; font-size: 16px; font-weight: 600; color: #0B0B0F; }
+  .m-hd p { margin: 5px 0 0; font-size: 12px; color: #86909C; }
+  .m-close {
+    flex: 0 0 28px; width: 28px; height: 28px; padding: 0; margin-left: 12px;
+    border: 0; border-radius: 4px; background: transparent; color: #86909C;
+    font-size: 20px; line-height: 26px; text-align: center; cursor: pointer;
+  }
+  .m-close:hover { background: #F7F8FA; color: #1D2129; }
+  .m-bar {
+    padding: 12px 24px; border-top: 1px solid #F0F1F5; border-bottom: 1px solid #F0F1F5;
+    display: flex; align-items: center;
+  }
+  .m-bar .btn { height: 34px; padding: 0 14px; font-size: 12.5px; }
+  #pkPath { flex: 1 1 auto; min-width: 0; height: 34px; margin: 0 8px; font-size: 12.5px; }
+  .m-body { display: flex; }
+  .m-side {
+    flex: 0 0 168px; width: 168px; overflow-y: auto; padding: 10px 8px;
+    background: #F7F8FA; border-right: 1px solid #F0F1F5;
+    scrollbar-face-color: #C9CDD4; scrollbar-track-color: #F7F8FA; scrollbar-arrow-color: #86909C;
+  }
+  .side-title { padding: 8px 8px 4px; font-size: 11px; color: #86909C; }
+  .place { display: flex; align-items: center; padding: 7px 8px; border-radius: 4px; font-size: 12.5px; color: #1D2129; cursor: pointer; }
+  .place:hover { background: #EEF1F6; }
+  .place.on { background: #E8EEF9; color: #325AB4; font-weight: 500; }
+  .place .ico { flex: 0 0 15px; margin-right: 8px; }
+  .place span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m-list {
+    flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 8px; background: #FFFFFF;
+    scrollbar-face-color: #C9CDD4; scrollbar-track-color: #F7F8FA; scrollbar-arrow-color: #86909C;
+  }
+  .frow { display: flex; align-items: center; padding: 8px 10px; border-radius: 4px; font-size: 13px; color: #1D2129; cursor: pointer; }
+  .frow:hover { background: #F7F8FA; }
+  .frow.on { background: #E8EEF9; color: #325AB4; font-weight: 500; }
+  .frow .ico { flex: 0 0 17px; margin-right: 10px; }
+  .fname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .farrow { flex: 0 0 auto; margin-left: 10px; color: #C9CDD4; font-size: 16px; line-height: 1; }
+  .frow.on .farrow { color: #93C5FD; }
+  .fempty { padding: 50px 20px; text-align: center; color: #86909C; font-size: 12.5px; line-height: 2; }
+  .m-ft { padding: 12px 24px; border-top: 1px solid #F0F1F5; display: flex; align-items: center; }
+  .m-ft .btn { height: 34px; padding: 0 16px; margin-left: 8px; font-size: 12.5px; }
+  .m-info {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding-right: 12px; font-size: 12px; color: #86909C;
+  }
+  .m-info b { color: #4E5969; font-weight: 500; }
+  .m-stats { color: #A9B0BC; }
+  .m-err { color: #CB2634; }
+</style>
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <div class="nav" id="nav">
+    <div class="wrap nav-in">
+      <div class="brand"><span class="mark"><i class="m1"></i><i class="m2"></i><i class="m3"></i><i class="m4"></i></span>脚本工具箱</div>
+      <div class="nav-meta">本地运行 · 无需联网</div>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section class="hero" id="hero">
+      <h1>脚本工具箱</h1>
+      <p>选择数据文件夹，勾选文件，直接运行。</p>
+    </section>
+    <section class="folder" id="folderSec">
+      <div class="folder-row">
+        <label for="folder">数据文件夹</label>
+        <input class="input" type="text" id="folder" placeholder="选择或粘贴文件夹路径"
+               onkeydown="if (event.keyCode === 13) { loadFolder(); return false; }"
+               onchange="loadFolder()">
+        <button class="btn primary" onclick="openPicker()">选择文件夹</button>
+        <button class="btn ghost" onclick="openFolder()">打开</button>
+      </div>
+      <div class="status" id="folderStatus"><span class="dot"></span>尚未选择文件夹</div>
+    </section>
+  </div>
+
+  <div class="wrap">
+    <div class="grid" id="grid">
+
+      <!-- 01 解压文件 -->
+      <article class="col col-1" id="colUnzip">
+        <div class="sec-head"><span class="sec-no">01</span><span class="sec-cat">文件处理</span></div>
+        <h2>解压文件</h2>
+        <p class="desc">把压缩包解压到当前文件夹的 <b>output</b> 目录。</p>
+        <ol class="steps">
+          <li><span class="n">1</span><span>把压缩包放进同一文件夹，在上方选中</span></li>
+          <li><span class="n">2</span><span>点击「开始解压」，等待窗口提示完成</span></li>
+        </ol>
+        <div class="output-box">
+          <div class="ob-label">输出位置</div>
+          <div class="ob-path">数据文件夹 / <b>output</b></div>
+          <div class="ob-sub">支持 zip、rar、7z、tar、gz、tgz、bz2、xz</div>
+        </div>
+        <div class="sec-foot">
+          <span class="hint" id="unzipNeed">请先选择数据文件夹</span>
+          <button class="btn primary sm" onclick="runUnzip()">开始解压</button>
+        </div>
+      </article>
+
+      <!-- 02 合并日志 -->
+      <article class="col col-2" id="colMerge">
+        <div class="sec-head"><span class="sec-no">02</span><span class="sec-cat">日志合并</span></div>
+        <h2>合并 CANoe 日志</h2>
+        <p class="desc">按列表顺序合并，时间戳自动衔接。文本日志输出 <b>merged.asc</b>，.blf 输出 <b>merged.blf</b>。</p>
+        <div class="list-toolbar">
+          <span class="count" id="mergeCount"><b>0</b> 个日志文件</span>
+          <span class="actions">
+            <span class="lnk" onclick="selectAllMerge(true)">全选</span>
+            <span class="lnk" onclick="selectAllMerge(false)">清空</span>
+            <span class="lnk" onclick="refreshFiles()">刷新</span>
+          </span>
+        </div>
+        <div class="list" id="mergeList"></div>
+        <div class="list-meta" id="mergeMeta">
+          <span>已选 <b id="mergeSel">0</b> / <span id="mergeTotal">0</span> 个 · 共 <span id="mergeSize">0 B</span></span>
+          <span class="out">输出 <b id="mergeOut">merged.asc</b></span>
+        </div>
+        <div class="sec-foot">
+          <span class="hint" id="mergeNeed">请先选择数据文件夹</span>
+          <button class="btn primary sm off" id="mergeBtn" onclick="runMerge()">合并所选文件</button>
+        </div>
+      </article>
+
+      <!-- 03 换挡时间可视化 -->
+      <article class="col col-3" id="colViz">
+        <div class="sec-head"><span class="sec-no">03</span><span class="sec-cat">数据可视化</span></div>
+        <h2>换挡时间可视化</h2>
+        <p class="desc">选择统计后的 <b>xlsx</b> 文件，查看换挡时间曲线。</p>
+        <div class="list-toolbar">
+          <span class="count" id="xlsxCount"><b>0</b> 个 xlsx 文件</span>
+          <span class="actions">
+            <span class="lnk" onclick="selectAllXlsx(true)">全选</span>
+            <span class="lnk" onclick="selectAllXlsx(false)">清空</span>
+            <span class="lnk" onclick="refreshFiles()">刷新</span>
+          </span>
+        </div>
+        <div class="list" id="xlsxList"></div>
+        <div class="list-meta" id="xlsxMeta">
+          <span>已选 <b id="xlsxSel">0</b> / <span id="xlsxTotal">0</span> 个 · 共 <span id="xlsxSize">0 B</span></span>
+          <span class="out">自动加载</span>
+        </div>
+        <div class="sec-foot">
+          <span class="hint" id="xlsxNeed">请先选择数据文件夹</span>
+          <button class="btn primary sm off" id="xlsxBtn" onclick="runViz()">打开可视化</button>
+        </div>
+      </article>
+
+    </div>
+  </div>
+
+  <div class="wrap foot" id="ft"><b>提示：</b>启动后程序在后台处理，请稍候；原始文件不会被修改。</div>
+
+</div>
+
+<!-- 文件夹选择弹窗 -->
+<div class="mask" id="pickerMask" style="display:none;" onclick="pickerMaskClick(event)">
+  <div class="modal" id="picker">
+    <div class="m-hd" id="pkHd">
+      <div>
+        <h3>选择数据文件夹</h3>
+        <p>单击选中，双击进入；也可直接输入路径后回车</p>
+      </div>
+      <button class="m-close" onclick="closePicker()" title="关闭">×</button>
+    </div>
+    <div class="m-bar" id="pkBar">
+      <button class="btn ghost" id="pkUp" onclick="pickerUp()">上一级</button>
+      <input class="input" id="pkPath" onkeydown="if (event.keyCode === 13) { pickerGo(document.getElementById('pkPath').value); return false; }">
+      <button class="btn primary" onclick="pickerGo(document.getElementById('pkPath').value)">转到</button>
+    </div>
+    <div class="m-body" id="pkBody">
+      <div class="m-side" id="pkSide"></div>
+      <div class="m-list" id="pkList"></div>
+    </div>
+    <div class="m-ft" id="pkFt">
+      <div class="m-info" id="pkInfo"></div>
+      <button class="btn ghost" onclick="closePicker()">取消</button>
+      <button class="btn primary" id="pkOk" onclick="pickerConfirm()">选择当前文件夹</button>
+    </div>
+  </div>
+</div>
+
+<script type="text/javascript">
+var shell = null, fso = null;
+try {
+  shell = new ActiveXObject("WScript.Shell");
+  fso = new ActiveXObject("Scripting.FileSystemObject");
+} catch (e) {
+  alert("初始化系统组件失败，工具箱部分功能不可用：" + (e.message || e));
+}
+
+var BAT_UNZIP = "一键解压\\一键解压.bat";
+var BAT_MERGE = "ASC合并\\合并ASC.bat";
+var BAT_VIZ   = "换挡时间可视化\\打开可视化.bat";
+var ARCHIVE_EXTS = [".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz"];
+var TEXT_EXTS = [".asc", ".log", ".dat", ".trc"];
+var MERGE_EXTS = [".asc", ".log", ".dat", ".trc", ".blf"];
+var XLSX_EXTS = [".xlsx", ".xls"];
+
+// HTA 所在目录
+function htaDir() {
+  var p = location.href;
+  p = decodeURIComponent(p);
+  p = p.replace(/^file:\/\//i, "");
+  p = p.replace(/\//g, "\\");
+  if (p.charAt(0) === "\\") p = p.substring(1);
+  return p.substring(0, p.lastIndexOf("\\"));
+}
+var ROOT = htaDir();
+
+var state = {
+  folder: "",
+  valid: false,
+  files: [],        // 可合并日志 [{ name, size, ext }]
+  checked: [],
+  archives: 0,
+  xlsxFiles: [],    // 可可视化 xlsx [{ name, size, ext }]
+  xlsxChecked: []
+};
+
+var busy = false; // 防止重复点击导致重复启动工具
+var picker = { open: false, cur: "", sel: "", items: [], places: [] };
+
+function $(id) { return document.getElementById(id); }
+function trim(s) { return String(s).replace(/^\s+|\s+$/g, ""); }
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function cleanPath(s) {
+  s = trim(s);
+  if (s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') s = s.substring(1, s.length - 1);
+  s = trim(s);
+  while (s.length > 3 && (s.charAt(s.length - 1) === "\\" || s.charAt(s.length - 1) === "/")) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+function joinPath(dir, name) {
+  if (!dir) return name;
+  if (dir.charAt(dir.length - 1) === "\\") return dir + name;
+  return dir + "\\" + name;
+}
+function inArray(arr, v) {
+  for (var i = 0; i < arr.length; i++) if (arr[i] === v) return true;
+  return false;
+}
+function extOf(name) {
+  var dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.substring(dot).toLowerCase() : "";
+}
+function naturalCompare(a, b) {
+  var ax = a.toLowerCase().match(/(\d+|\D+)/g) || [];
+  var bx = b.toLowerCase().match(/(\d+|\D+)/g) || [];
+  var n = Math.min(ax.length, bx.length);
+  for (var i = 0; i < n; i++) {
+    var x = ax[i], y = bx[i];
+    var xn = /^\d/.test(x), yn = /^\d/.test(y);
+    if (xn && yn) {
+      var d = parseInt(x, 10) - parseInt(y, 10);
+      if (d !== 0) return d;
+      if (x.length !== y.length) return x.length - y.length;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return ax.length - bx.length;
+}
+function fmtSize(b) {
+  if (b < 0) b += 4294967296;
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+  if (b >= 1024) return (b / 1024).toFixed(1) + " KB";
+  return b + " B";
+}
+
+/* ==================== 整体布局：按窗口高度撑满 ==================== */
+function fitLayout() {
+  var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  var appH = Math.max(vh, 720);
+  $("app").style.height = appH + "px";
+
+  var navH = $("nav").offsetHeight;
+  var topH = $("hero").offsetHeight + $("folderSec").offsetHeight;
+  var footH = $("ft").offsetHeight;
+  var gridH = appH - navH - topH - footH;
+  if (gridH < 480) gridH = 480;
+  $("grid").style.height = gridH + "px";
+
+  var colH = gridH - 2;
+  $("colUnzip").style.height = colH + "px";
+  $("colMerge").style.height = colH + "px";
+  $("colViz").style.height = colH + "px";
+
+  sizeColumnList($("colMerge"), $("mergeList"), $("mergeMeta"));
+  sizeColumnList($("colViz"), $("xlsxList"), $("xlsxMeta"));
+
+  if (picker.open) layoutPicker();
+}
+function sizeColumnList(col, list, meta) {
+  var listTop = list.offsetTop;
+  var metaH = meta.offsetHeight;
+  var h = col.offsetHeight - 82 - metaH - listTop;
+  h = Math.floor(h / 36) * 36; // 只显示完整行
+  if (h < 72) h = 72;
+  list.style.height = h + "px";
+}
+
+/* ==================== 文件夹扫描 ==================== */
+function setFolderStatus(kind, html) {
+  var el = $("folderStatus");
+  el.className = "status" + (kind && kind !== "idle" ? " " + kind : "");
+  el.innerHTML = '<span class="dot"></span>' + html;
+}
+
+function updateFolderStatus() {
+  var parts = [];
+  if (state.files.length > 0) parts.push("<b>" + state.files.length + "</b> 个日志");
+  if (state.xlsxFiles.length > 0) parts.push("<b>" + state.xlsxFiles.length + "</b> 个 xlsx");
+  if (state.archives > 0) parts.push("<b>" + state.archives + "</b> 个压缩包");
+  if (parts.length === 0) {
+    setFolderStatus("warn", "文件夹内没有可处理的文件");
+  } else {
+    setFolderStatus("ok", "已检测到 " + parts.join("、"));
+  }
+}
+
+function updateUnzipState() {
+  var el = $("unzipNeed");
+  el.className = "hint";
+  if (!state.valid) el.innerHTML = "请先选择数据文件夹";
+  else if (state.archives === 0) el.innerHTML = "文件夹内没有压缩包";
+  else el.innerHTML = "将解压 " + state.archives + " 个压缩包";
+}
+
+function loadFolder() {
+  var raw = cleanPath($("folder").value);
+  if (raw !== $("folder").value) $("folder").value = raw;
+
+  var sameFolder = state.valid && raw !== "" && raw.toLowerCase() === state.folder.toLowerCase();
+  var prevMerge = {}, prevXlsx = {};
+  if (sameFolder) {
+    for (var k = 0; k < state.files.length; k++) if (state.checked[k]) prevMerge[state.files[k].name.toLowerCase()] = true;
+    for (var k2 = 0; k2 < state.xlsxFiles.length; k2++) if (state.xlsxChecked[k2]) prevXlsx[state.xlsxFiles[k2].name.toLowerCase()] = true;
+  }
+
+  state.folder = raw;
+  state.files = [];
+  state.checked = [];
+  state.xlsxFiles = [];
+  state.xlsxChecked = [];
+  state.archives = 0;
+  state.valid = false;
+
+  if (!raw) {
+    renderMergeList();
+    renderXlsxList();
+    updateUnzipState();
+    setFolderStatus("idle", "尚未选择文件夹");
+    return;
+  }
+  if (!fso.FolderExists(raw)) {
+    renderMergeList();
+    renderXlsxList();
+    updateUnzipState();
+    setFolderStatus("err", "文件夹不存在：<b>" + esc(raw) + "</b>");
+    return;
+  }
+
+  var logs = [], xlsxFiles = [], arcCount = 0;
+  try {
+    var folderObj = fso.GetFolder(raw);
+    var en = new Enumerator(folderObj.Files);
+    for (; !en.atEnd(); en.moveNext()) {
+      var f = en.item();
+      var name = f.Name;
+      var ext = extOf(name);
+      if (inArray(MERGE_EXTS, ext)) {
+        if (!/^merged.*\.(asc|blf)$/i.test(name)) logs.push({ name: name, size: f.Size, ext: ext });
+      } else if (inArray(XLSX_EXTS, ext)) {
+        if (name.charAt(0) !== "~" && name.charAt(0) !== ".") xlsxFiles.push({ name: name, size: f.Size, ext: ext });
+      } else if (inArray(ARCHIVE_EXTS, ext)) {
+        if (!/\.part(0?[2-9]|[1-9][0-9]+)\.rar$/i.test(name)) arcCount++;
+      }
+    }
+  } catch (e) {
+    renderMergeList();
+    renderXlsxList();
+    updateUnzipState();
+    setFolderStatus("err", "读取文件夹失败：" + esc(e.message || e));
+    return;
+  }
+
+  logs.sort(function (a, b) { return naturalCompare(a.name, b.name); });
+  xlsxFiles.sort(function (a, b) { return naturalCompare(a.name, b.name); });
+
+  state.folder = raw;
+  state.files = logs;
+  state.archives = arcCount;
+  state.xlsxFiles = xlsxFiles;
+  state.valid = true;
+
+  var hasTextLog = false, hasBlfLog = false;
+  for (var t = 0; t < logs.length; t++) {
+    if (logs[t].ext === ".blf") hasBlfLog = true; else hasTextLog = true;
+  }
+  for (var i = 0; i < logs.length; i++) {
+    if (sameFolder) state.checked[i] = !!prevMerge[logs[i].name.toLowerCase()];
+    else state.checked[i] = (hasTextLog && hasBlfLog) ? (logs[i].ext !== ".blf") : true;
+  }
+  // xlsx 默认全选
+  for (var x = 0; x < xlsxFiles.length; x++) {
+    state.xlsxChecked[x] = sameFolder ? !!prevXlsx[xlsxFiles[x].name.toLowerCase()] : true;
+  }
+
+  renderMergeList();
+  renderXlsxList();
+  updateUnzipState();
+  updateFolderStatus();
+}
+
+function syncFolderState() {
+  var folder = cleanPath($("folder").value);
+  if (!folder) return "";
+  if (folder !== $("folder").value) $("folder").value = folder;
+  if (!state.valid || state.folder.toLowerCase() !== folder.toLowerCase()) loadFolder();
+  return folder;
+}
+
+/* ==================== 合并列表 ==================== */
+function renderMergeList() {
+  var list = $("mergeList");
+  var html = "";
+  if (!state.valid) {
+    html = '<div class="empty">选择数据文件夹后显示日志文件</div>';
+  } else if (state.files.length === 0) {
+    html = '<div class="empty">此文件夹没有可合并的日志文件<br>支持 .asc / .log / .dat / .trc / .blf</div>';
+  } else {
+    for (var i = 0; i < state.files.length; i++) {
+      var f = state.files[i], on = state.checked[i];
+      var no = i + 1, noStr = no < 10 ? "0" + no : "" + no;
+      var tag = f.ext === ".blf" ? '<span class="tag">BLF</span>' : '';
+      html += '<div class="row' + (on ? " on" : "") + '" onclick="toggleMergeRow(' + i + ', this)" title="点击勾选 / 取消">';
+      html += '<span class="cb"></span><span class="idx">' + noStr + '</span>';
+      html += '<span class="name" title="' + esc(f.name) + '">' + esc(f.name) + '</span>' + tag;
+      html += '<span class="size">' + fmtSize(f.size) + '</span></div>';
+    }
+  }
+  list.innerHTML = html;
+  updateMergeState();
+}
+
+function toggleMergeRow(i, row) {
+  state.checked[i] = !state.checked[i];
+  row.className = "row" + (state.checked[i] ? " on" : "");
+  updateMergeState();
+}
+
+function updateMergeState() {
+  var total = state.files.length, sel = 0, bytes = 0, selBlf = 0, selText = 0;
+  for (var i = 0; i < total; i++) {
+    if (state.checked[i]) {
+      sel++;
+      bytes += state.files[i].size;
+      if (state.files[i].ext === ".blf") selBlf++; else selText++;
+    }
+  }
+  $("mergeCount").innerHTML = '<b>' + total + '</b> 个日志文件';
+  $("mergeSel").innerHTML = sel;
+  $("mergeTotal").innerHTML = total;
+  $("mergeSize").innerHTML = fmtSize(bytes);
+
+  var mixed = selBlf > 0 && selText > 0;
+  var outName = (selBlf > 0 && selText === 0) ? "merged.blf" : ((selBlf === 0) ? "merged.asc" : "");
+  $("mergeOut").innerHTML = outName ? outName : "请分开选择";
+
+  var btn = $("mergeBtn"), need = $("mergeNeed");
+  var can = state.valid && sel >= 2 && !mixed;
+  btn.className = "btn primary sm" + (can ? "" : " off");
+  need.className = "hint";
+  if (!state.valid) need.innerHTML = "请先选择数据文件夹";
+  else if (total === 0) need.innerHTML = "文件夹内没有可合并的日志";
+  else if (total < 2) need.innerHTML = "至少需要 2 个日志文件";
+  else if (sel < 2) need.innerHTML = "请至少勾选 2 个文件";
+  else if (mixed) { need.className = "hint err"; need.innerHTML = "blf 与文本日志请分开合并"; }
+  else need.innerHTML = "将合并为 " + outName;
+}
+
+function selectAllMerge(flag) {
+  if (!state.valid || state.files.length === 0) return;
+  for (var i = 0; i < state.checked.length; i++) state.checked[i] = flag;
+  renderMergeList();
+}
+
+/* ==================== xlsx 列表 ==================== */
+function renderXlsxList() {
+  var list = $("xlsxList");
+  var html = "";
+  if (!state.valid) {
+    html = '<div class="empty">选择数据文件夹后显示 xlsx 文件</div>';
+  } else if (state.xlsxFiles.length === 0) {
+    html = '<div class="empty">此文件夹没有 xlsx 文件</div>';
+  } else {
+    for (var i = 0; i < state.xlsxFiles.length; i++) {
+      var f = state.xlsxFiles[i], on = state.xlsxChecked[i];
+      html += '<div class="row' + (on ? " on" : "") + '" onclick="toggleXlsxRow(' + i + ', this)" title="点击勾选 / 取消">';
+      html += '<span class="cb"></span>';
+      html += '<span class="name" title="' + esc(f.name) + '">' + esc(f.name) + '</span>';
+      html += '<span class="size">' + fmtSize(f.size) + '</span></div>';
+    }
+  }
+  list.innerHTML = html;
+  updateXlsxState();
+}
+
+function toggleXlsxRow(i, row) {
+  state.xlsxChecked[i] = !state.xlsxChecked[i];
+  row.className = "row" + (state.xlsxChecked[i] ? " on" : "");
+  updateXlsxState();
+}
+
+function updateXlsxState() {
+  var total = state.xlsxFiles.length, sel = 0, bytes = 0;
+  for (var i = 0; i < total; i++) {
+    if (state.xlsxChecked[i]) { sel++; bytes += state.xlsxFiles[i].size; }
+  }
+  $("xlsxCount").innerHTML = '<b>' + total + '</b> 个 xlsx 文件';
+  $("xlsxSel").innerHTML = sel;
+  $("xlsxTotal").innerHTML = total;
+  $("xlsxSize").innerHTML = fmtSize(bytes);
+
+  var btn = $("xlsxBtn"), need = $("xlsxNeed");
+  var can = state.valid && sel >= 1;
+  btn.className = "btn primary sm" + (can ? "" : " off");
+  need.className = "hint";
+  if (!state.valid) need.innerHTML = "请先选择数据文件夹";
+  else if (total === 0) need.innerHTML = "文件夹内没有 xlsx 文件";
+  else if (sel === 0) need.innerHTML = "请至少勾选 1 个 xlsx 文件";
+  else need.innerHTML = "将打开 " + sel + " 个 xlsx 文件";
+}
+
+function selectAllXlsx(flag) {
+  if (!state.valid || state.xlsxFiles.length === 0) return;
+  for (var i = 0; i < state.xlsxChecked.length; i++) state.xlsxChecked[i] = flag;
+  renderXlsxList();
+}
+
+function refreshFiles() {
+  var folder = syncFolderState();
+  if (!folder) { alert("请先选择数据文件夹。"); return; }
+  loadFolder();
+}
+
+/* ==================== 文件夹选择弹窗 ==================== */
+function folderIconSvg(color, size) {
+  return '<svg class="ico" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="' + color + '">' +
+    '<path d="M3 6.5C3 5.4 3.9 4.5 5 4.5h4.2c.6 0 1.1.2 1.5.7l1 1.1H19c1.1 0 2 .9 2 2V18c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V6.5z"></path></svg>';
+}
+function driveIconSvg() {
+  return '<svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="#86909C">' +
+    '<path d="M4 6.5C4 5.1 5.1 4 6.5 4h11C18.9 4 20 5.1 20 6.5v7c0 1.4-1.1 2.5-2.5 2.5h-11C5.1 16 4 14.9 4 13.5v-7zm2 9.5v2h12v-2H6zm2 2.5h8v1.5H8V18.5z"></path></svg>';
+}
+
+function listSubFolders(path) {
+  var arr = [];
+  try {
+    var fo = fso.GetFolder(path);
+    var en = new Enumerator(fo.SubFolders);
+    for (; !en.atEnd(); en.moveNext()) arr.push({ name: en.item().Name });
+  } catch (e) {}
+  arr.sort(function (a, b) { return naturalCompare(a.name, b.name); });
+  return arr;
+}
+
+function buildPlaces() {
+  var list = [];
+  function add(label, path, type) {
+    if (!path) return;
+    try { if (fso.FolderExists(path)) list.push({ label: label, path: cleanPath(path), type: type }); } catch (e) {}
+  }
+  try { add("桌面", shell.SpecialFolders("Desktop"), "quick"); } catch (e) {}
+  try { add("文档", shell.SpecialFolders("MyDocuments"), "quick"); } catch (e) {}
+  try { add("下载", joinPath(shell.ExpandEnvironmentStrings("%USERPROFILE%"), "Downloads"), "quick"); } catch (e) {}
+  try {
+    var en = new Enumerator(fso.Drives);
+    for (; !en.atEnd(); en.moveNext()) {
+      var d = en.item();
+      if (!d.IsReady) continue;
+      var letter = d.DriveLetter + ":";
+      var label = letter;
+      try {
+        var vn = d.VolumeName;
+        if (d.DriveType === 3) label = "网络 (" + letter + ")";
+        else if (d.DriveType === 4) label = "光驱 (" + letter + ")";
+        else if (vn) label = vn + " (" + letter + ")";
+        else label = "磁盘 (" + letter + ")";
+      } catch (e2) {}
+      list.push({ label: label, path: letter + "\\", type: "drive" });
+    }
+  } catch (e3) {}
+  picker.places = list;
+}
+
+function quickFolderStats(path) {
+  try {
+    var fo = fso.GetFolder(path);
+    var logCount = 0, xlsxCount = 0, arcCount = 0;
+    var en = new Enumerator(fo.Files);
+    for (; !en.atEnd(); en.moveNext()) {
+      var name = en.item().Name;
+      var ext = extOf(name);
+      if (inArray(MERGE_EXTS, ext)) { if (!/^merged.*\.(asc|blf)$/i.test(name)) logCount++; }
+      else if (inArray(XLSX_EXTS, ext)) { if (name.charAt(0) !== "~" && name.charAt(0) !== ".") xlsxCount++; }
+      else if (inArray(ARCHIVE_EXTS, ext)) { if (!/\.part(0?[2-9]|[1-9][0-9]+)\.rar$/i.test(name)) arcCount++; }
+    }
+    var parts = [];
+    if (logCount > 0) parts.push(logCount + " 个日志");
+    if (xlsxCount > 0) parts.push(xlsxCount + " 个 xlsx");
+    if (arcCount > 0) parts.push(arcCount + " 个压缩包");
+    return parts.length ? parts.join("、") : "空文件夹";
+  } catch (e) { return ""; }
+}
+
+function layoutPicker() {
+  var vw = window.innerWidth || document.documentElement.clientWidth || 1200;
+  var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  var w = Math.min(720, Math.max(540, vw - 80));
+  var h = Math.min(520, Math.max(400, vh - 80));
+  var pk = $("picker");
+  pk.style.width = w + "px";
+  pk.style.height = h + "px";
+  pk.style.left = Math.max(0, Math.round((vw - w) / 2)) + "px";
+  pk.style.top = Math.max(0, Math.round((vh - h) / 2)) + "px";
+  var bodyH = h - 2 - $("pkHd").offsetHeight - $("pkBar").offsetHeight - $("pkFt").offsetHeight;
+  if (bodyH < 120) bodyH = 120;
+  $("pkBody").style.height = bodyH + "px";
+  $("pkSide").style.height = bodyH + "px";
+  $("pkList").style.height = bodyH + "px";
+}
+
+function openPicker() {
+  buildPlaces();
+  var start = cleanPath($("folder").value);
+  if (!start || !fso.FolderExists(start)) {
+    start = "";
+    for (var i = 0; i < picker.places.length; i++) {
+      if (picker.places[i].type === "quick") { start = picker.places[i].path; break; }
+    }
+    if (!start) {
+      for (var j = 0; j < picker.places.length; j++) {
+        if (picker.places[j].type === "drive") { start = picker.places[j].path; break; }
+      }
+    }
+  }
+  picker.open = true;
+  picker.sel = "";
+  picker.cur = start;
+  picker.items = [];
+  $("pickerMask").style.display = "block";
+  layoutPicker();
+  pickerGo(start);
+}
+
+function closePicker() {
+  picker.open = false;
+  $("pickerMask").style.display = "none";
+}
+
+function pickerMaskClick(e) {
+  e = e || window.event;
+  var target = e.target || e.srcElement;
+  if (target && target.id === "pickerMask") closePicker();
+}
+
+function pickerGo(path) {
+  var p = cleanPath(path);
+  if (!p) return;
+  if (!fso.FolderExists(p)) {
+    $("pkInfo").innerHTML = '<span class="m-err">文件夹不存在：' + esc(p) + '</span>';
+    return;
+  }
+  picker.cur = p;
+  picker.sel = "";
+  picker.items = listSubFolders(p);
+  $("pkPath").value = p;
+  renderPickerSide();
+  renderPickerList();
+  updatePickerFoot();
+}
+
+function renderPickerSide() {
+  var html = "";
+  var drivesStarted = false;
+  for (var i = 0; i < picker.places.length; i++) {
+    var pl = picker.places[i];
+    if (pl.type === "drive" && !drivesStarted) {
+      html += '<div class="side-title">此电脑</div>';
+      drivesStarted = true;
+    }
+    if (i === 0) html += '<div class="side-title">快速访问</div>';
+    var active = picker.cur.toLowerCase() === pl.path.toLowerCase();
+    var ico = pl.type === "drive" ? driveIconSvg() : folderIconSvg(active ? "#325AB4" : "#86909C", 15);
+    html += '<div class="place' + (active ? " on" : "") + '" onclick="pickerPlaceClick(' + i + ')" title="' + esc(pl.path) + '">' +
+      ico + '<span>' + esc(pl.label) + '</span></div>';
+  }
+  $("pkSide").innerHTML = html;
+}
+
+function renderPickerList() {
+  var html = "";
+  if (picker.items.length === 0) {
+    html = '<div class="fempty">此文件夹下没有子文件夹<br>可直接点击右下角「选择当前文件夹」</div>';
+  } else {
+    for (var i = 0; i < picker.items.length; i++) {
+      var it = picker.items[i];
+      var on = picker.sel === it.name;
+      html += '<div class="frow' + (on ? " on" : "") + '" onclick="pickerRowClick(' + i + ')" ondblclick="pickerRowDblClick(' + i + ')" title="单击选中，双击进入">';
+      html += folderIconSvg(on ? "#325AB4" : "#86909C", 17);
+      html += '<span class="fname">' + esc(it.name) + '</span><span class="farrow">›</span></div>';
+    }
+  }
+  $("pkList").innerHTML = html;
+  $("pkList").scrollTop = 0;
+}
+
+function pickerRowClick(i) {
+  var st = $("pkList").scrollTop;
+  picker.sel = picker.items[i].name;
+  renderPickerList();
+  $("pkList").scrollTop = st;
+  updatePickerFoot();
+}
+
+function pickerRowDblClick(i) {
+  pickerGo(joinPath(picker.cur, picker.items[i].name));
+}
+
+function pickerPlaceClick(i) {
+  if (picker.places[i]) pickerGo(picker.places[i].path);
+}
+
+function pickerUp() {
+  var parent = "";
+  try { parent = fso.GetParentFolderName(picker.cur); } catch (e) {}
+  if (parent) pickerGo(parent);
+}
+
+function updatePickerFoot() {
+  var target = picker.cur;
+  if (picker.sel) target = joinPath(picker.cur, picker.sel);
+  $("pkOk").innerHTML = picker.sel ? "选择此文件夹" : "选择当前文件夹";
+  var stats = quickFolderStats(target);
+  $("pkInfo").innerHTML = '<b>将选择：</b>' + esc(target) + (stats ? ' <span class="m-stats">（' + stats + '）</span>' : '');
+  $("pkInfo").title = target;
+
+  var up = "";
+  try { up = fso.GetParentFolderName(picker.cur); } catch (e) {}
+  $("pkUp").disabled = !up;
+  $("pkUp").className = "btn ghost" + (up ? "" : " off");
+}
+
+function pickerConfirm() {
+  if (!picker.cur) return;
+  var target = picker.cur;
+  if (picker.sel) target = joinPath(picker.cur, picker.sel);
+  if (!fso.FolderExists(target)) {
+    $("pkInfo").innerHTML = '<span class="m-err">文件夹不存在：' + esc(target) + '</span>';
+    return;
+  }
+  target = cleanPath(target);
+  closePicker();
+  $("folder").value = target;
+  loadFolder();
+}
+
+/* ==================== 工具启动 ==================== */
+function openFolder() {
+  var folder = cleanPath($("folder").value);
+  if (!folder) { alert("请先选择数据文件夹。"); return; }
+  if (!fso.FolderExists(folder)) { alert("文件夹不存在：" + folder); return; }
+  shell.Run("explorer.exe \"" + folder + "\"", 1, false);
+}
+
+function runBat(rel, args) {
+  try {
+    var bat = ROOT + "\\" + rel;
+    if (!fso.FileExists(bat)) { alert("找不到工具文件：\n" + bat); return false; }
+    var cmd = "\"" + bat + "\"";
+    if (args) {
+      for (var i = 0; i < args.length; i++) cmd += " \"" + args[i] + "\"";
+    }
+    shell.Run(cmd, 0, false); // 窗口样式 0：隐藏控制台，避免闪黑框
+    return true;
+  } catch (e) {
+    alert("启动工具失败：" + (e.message || e));
+    return false;
+  }
+}
+
+function writeListFile(fileName, lines) {
+  var tempDir = shell.ExpandEnvironmentStrings("%TEMP%");
+  // 保留调用方传入的前缀语义（如 asc_merge_selected / shift_view_list），
+  // 追加时间戳 + 伪 GUID，避免重复点击或并行启动时互相覆盖临时列表。
+  var dot = fileName.lastIndexOf(".");
+  var base = dot > 0 ? fileName.substring(0, dot) : fileName;
+  var ext = dot > 0 ? fileName.substring(dot) : ".txt";
+  function pad(n, w) { var s = "" + n; while (s.length < w) s = "0" + s; return s; }
+  var d = new Date();
+  var stamp = d.getFullYear() + pad(d.getMonth() + 1, 2) + pad(d.getDate(), 2) +
+              "_" + pad(d.getHours(), 2) + pad(d.getMinutes(), 2) + pad(d.getSeconds(), 2);
+  var rnd = Math.floor(Math.random() * 0x10000).toString(16);
+  while (rnd.length < 4) rnd = "0" + rnd;
+  var listFile = tempDir + "\\" + base + "_" + stamp + "_" + rnd + ext;
+  var ts = fso.CreateTextFile(listFile, true, true); // Unicode (UTF-16 LE)
+  for (var i = 0; i < lines.length; i++) ts.WriteLine(lines[i]);
+  ts.Close();
+  return listFile;
+}
+
+function runUnzip() {
+  if (busy) return;
+  busy = true;
+  try {
+    var folder = syncFolderState();
+    if (!folder) { alert("请先选择数据文件夹。"); return; }
+    if (!state.valid) { alert("数据文件夹无效或无法读取，请重新选择。"); return; }
+    if (state.archives === 0) {
+      if (!confirm("当前文件夹内没有压缩包，仍要开始解压吗？")) return;
+    }
+    runBat(BAT_UNZIP, [folder]);
+  } catch (e) {
+    alert("启动解压失败：" + (e.message || e));
+  } finally {
+    busy = false;
+  }
+}
+
+function runMerge() {
+  if (busy) return;
+  busy = true;
+  try {
+    var folder = syncFolderState();
+    if (!folder) { alert("请先选择数据文件夹。"); return; }
+    if (!state.valid) { alert("数据文件夹无效或无法读取，请重新选择。"); return; }
+
+    var picked = [], hasBlf = false, hasText = false;
+    for (var i = 0; i < state.files.length; i++) {
+      if (state.checked[i]) {
+        picked.push(state.files[i].name);
+        if (state.files[i].ext === ".blf") hasBlf = true; else hasText = true;
+      }
+    }
+    if (picked.length < 2) { alert("请至少勾选 2 个日志文件。"); return; }
+    if (hasBlf && hasText) { alert("blf 与文本日志请分开合并。"); return; }
+
+    var listFile;
+    try { listFile = writeListFile("asc_merge_selected.txt", picked); }
+    catch (e) { alert("写入临时文件失败：" + (e.message || e)); return; }
+    runBat(BAT_MERGE, [folder, listFile]);
+  } catch (e) {
+    alert("启动合并失败：" + (e.message || e));
+  } finally {
+    busy = false;
+  }
+}
+
+function runViz() {
+  if (busy) return;
+  busy = true;
+  try {
+    var folder = syncFolderState();
+    if (!folder) { alert("请先选择数据文件夹。"); return; }
+    if (!state.valid) { alert("数据文件夹无效或无法读取，请重新选择。"); return; }
+
+    var picked = [];
+    for (var i = 0; i < state.xlsxFiles.length; i++) {
+      if (state.xlsxChecked[i]) picked.push(joinPath(folder, state.xlsxFiles[i].name));
+    }
+    if (picked.length === 0) { alert("请至少勾选 1 个 xlsx 文件。"); return; }
+
+    var listFile;
+    try { listFile = writeListFile("shift_view_list.txt", picked); }
+    catch (e) { alert("写入临时文件失败：" + (e.message || e)); return; }
+    runBat(BAT_VIZ, [listFile]);
+  } catch (e) {
+    alert("打开可视化失败：" + (e.message || e));
+  } finally {
+    busy = false;
+  }
+}
+
+(function init() {
+  try {
+    var w = Math.min(1400, Math.max(1160, screen.availWidth - 120));
+    var h = Math.min(940, Math.max(720, screen.availHeight - 90));
+    window.resizeTo(w, h);
+    window.moveTo(Math.max(0, Math.round((screen.availWidth - w) / 2)), Math.max(0, Math.round((screen.availHeight - h) / 2)));
+  } catch (e) {}
+
+  if (window.addEventListener) window.addEventListener("resize", fitLayout, false);
+  else if (window.attachEvent) window.attachEvent("onresize", fitLayout);
+
+  document.onkeydown = function (e) {
+    e = e || window.event;
+    if (e.keyCode === 27 && picker.open) { closePicker(); return false; }
+  };
+
+  // 启动时保持空路径，不读取历史文件夹
+  fitLayout();
+  renderMergeList();
+  renderXlsxList();
+  updateUnzipState();
+})();
+</script>
+</body>
+</html>

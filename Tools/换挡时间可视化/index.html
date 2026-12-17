@@ -1,0 +1,1160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>换挡时间可视化</title>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/echarts.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #1D2129; background: #fff; font-size: 13px;
+  }
+  .nav { height: 60px; border-bottom: 1px solid #E5E6EB; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 0 32px; }
+  .nav-in { height: 100%; display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: #0B0B0F; }
+  .mark {
+    width: 22px; height: 22px; border-radius: 3px; background: #325AB4;
+    display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  }
+  .mark i { display: block; width: 2px; background: #fff; border-radius: 1px; }
+  .mark i:nth-child(1) { height: 7px; }
+  .mark i:nth-child(2) { height: 12px; }
+  .mark i:nth-child(3) { height: 9px; }
+  .mark i:nth-child(4) { height: 14px; }
+  .nav-meta { font-size: 12px; color: #86909C; }
+
+  .head { padding: 26px 0 16px; }
+  .head h1 { margin: 0; font-size: 24px; font-weight: 700; color: #0B0B0F; line-height: 1.3; }
+  .head p { margin: 6px 0 0; font-size: 13px; color: #4E5969; }
+
+  .toolbar { border: 1px solid #E5E6EB; border-radius: 4px; padding: 12px 16px; margin-bottom: 14px; }
+  .tb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+  .tb-row2 { margin-top: 10px; padding-top: 10px; border-top: 1px solid #F0F1F5; gap: 6px 14px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 32px; padding: 0 14px; border: 1px solid #DCDFE6; border-radius: 4px;
+    background: #fff; color: #1D2129; font: inherit; font-size: 12.5px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; transition: border-color .15s, color .15s, background .15s;
+  }
+  .btn:hover { border-color: #325AB4; color: #325AB4; }
+  .file-btn { position: relative; margin: 0; }
+  .file-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  .file-name { font-size: 12.5px; color: #86909C; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-name.on { color: #325AB4; font-weight: 500; }
+  .field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #86909C; }
+  .field-label { font-size: 12px; color: #86909C; }
+  select {
+    height: 32px; padding: 0 8px; border: 1px solid #DCDFE6; border-radius: 4px;
+    background: #fff; color: #1D2129; font: inherit; font-size: 12.5px; outline: none;
+  }
+  select:focus { border-color: #325AB4; }
+  .cols { gap: 10px; }
+  .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: #1D2129; cursor: pointer; user-select: none; white-space: nowrap; }
+  .chk input { width: 14px; height: 14px; margin: 0; accent-color: #325AB4; cursor: pointer; }
+  .chk .cnt { color: #A9B0BC; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .dd { position: relative; display: inline-flex; }
+  .dd-btn { min-width: 138px; justify-content: space-between; gap: 12px; text-align: left; }
+  .dd-arrow { color: #86909C; font-size: 10px; line-height: 1; }
+  .dd-panel {
+    display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 30;
+    min-width: 240px; max-height: 320px; overflow: auto; padding: 5px;
+    background: #fff; border: 1px solid #E5E6EB; border-radius: 4px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  }
+  .dd-panel.on { display: block; }
+  .dd-item {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 3px;
+    font-size: 12.5px; color: #1D2129; white-space: nowrap; cursor: pointer; user-select: none;
+  }
+  .dd-item:hover { background: #F7F8FA; }
+  .dd-item input { width: 14px; height: 14px; margin: 0; accent-color: #325AB4; cursor: pointer; }
+  .dd-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; }
+  .dd-cnt { margin-left: auto; padding-left: 14px; color: #A9B0BC; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .dd-hint { padding: 5px 8px 3px; color: #86909C; font-size: 11px; }
+  .dd-actions {
+    display: flex; gap: 8px; padding: 2px 8px 7px; margin-bottom: 3px;
+    border-bottom: 1px solid #F0F1F5;
+  }
+  .dd-act {
+    flex: 1 1 0; height: 26px; padding: 0 8px; border: 1px solid #E5E6EB;
+    border-radius: 3px; background: #fff; color: #4E5969; font: inherit;
+    font-size: 12px; cursor: pointer; transition: border-color .15s, color .15s;
+  }
+  .dd-act:hover { border-color: #325AB4; color: #325AB4; }
+  .status { margin-left: auto; font-size: 12px; color: #86909C; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .msg { margin-top: 8px; font-size: 12px; color: #CB2634; line-height: 1.5; }
+  .msg:empty { display: none; }
+
+  .chartbox {
+    position: relative; border: 1px solid #E5E6EB; border-radius: 4px; background: #fff;
+    height: calc(100vh - 348px); min-height: 400px; cursor: crosshair;
+  }
+  #chart { width: 100%; height: 100%; }
+  .empty-tip {
+    position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+    text-align: center; font-size: 13px; color: #86909C; pointer-events: none;
+  }
+
+  /* 可拖动竖线（游标）：默认 2px，悬停 3px，选中 4px */
+  .cursor-layer { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; z-index: 6; }
+  .cursor-line { position: absolute; display: none; width: 2px; margin-left: -1px; background: rgba(50, 90, 180, 0.72); }
+  .cursor-line.hover { width: 3px; margin-left: -1.5px; background: #325AB4; }
+  .cursor-line.sel { width: 4px; margin-left: -2px; background: #325AB4; }
+  .cursor-handle {
+    position: absolute; display: none; padding: 1px 7px; border-radius: 3px;
+    background: #325AB4; color: #fff; font-size: 11px; line-height: 16px; font-weight: 600;
+    transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .cursor-dot {
+    position: absolute; width: 9px; height: 9px; margin-left: -4.5px; margin-top: -4.5px;
+    border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.10);
+  }
+  /* 两根可拖动横线：默认 2px，悬停 3px，选中 4px */
+  .hline-band { position: absolute; display: none; left: 68px; right: 24px; background: rgba(50, 90, 180, 0.05); }
+  .hline { position: absolute; display: none; left: 68px; right: 24px; height: 2px; margin-top: -1px; }
+  .hline.upper { background: rgba(194, 65, 12, 0.72); }
+  .hline.lower { background: rgba(14, 116, 144, 0.72); }
+  .hline.upper.hover { height: 3px; margin-top: -1.5px; background: #C2410C; }
+  .hline.lower.hover { height: 3px; margin-top: -1.5px; background: #0E7490; }
+  .hline.upper.sel { height: 4px; margin-top: -2px; background: #C2410C; }
+  .hline.lower.sel { height: 4px; margin-top: -2px; background: #0E7490; }
+  .hline-tag {
+    position: absolute; right: 32px; display: none; padding: 1px 7px; border-radius: 3px;
+    font-size: 11px; line-height: 16px; font-weight: 600; white-space: nowrap;
+    background: #fff; border: 1px solid; font-variant-numeric: tabular-nums;
+  }
+  .hline-tag.upper { color: #C2410C; border-color: rgba(194, 65, 12, 0.45); transform: translateY(-115%); }
+  .hline-tag.lower { color: #0E7490; border-color: rgba(14, 116, 144, 0.45); transform: translateY(15%); }
+  .hline-tag.upper.sel { background: #C2410C; border-color: #C2410C; color: #fff; }
+  .hline-tag.lower.sel { background: #0E7490; border-color: #0E7490; color: #fff; }
+  .hline-stats {
+    display: none; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 8px 28px;
+    padding-top: 0; font-size: 12px; color: #4E5969;
+  }
+  .hline-stats.on { display: flex; }
+  .hs-block { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .hs-label { color: #86909C; }
+  .hs-vals { display: inline-flex; align-items: center; gap: 12px; }
+  .hs-v { display: inline-flex; align-items: center; gap: 4px; color: #4E5969; }
+  .hs-v i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; }
+  .hs-v b { color: #0B0B0F; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hs-lines { margin-left: auto; display: inline-flex; flex-direction: column; align-items: flex-start; gap: 5px; white-space: nowrap; }
+  .hs-lines .hs-v i { border-radius: 0; width: 10px; height: 2px; }
+  .hs-lines .hs-label { font-size: 11px; }
+  .readout {
+    position: absolute; right: 14px; top: 12px; z-index: 7; display: none; min-width: 156px;
+    padding: 8px 12px; background: rgba(255, 255, 255, 0.96); border: 1px solid #E5E6EB;
+    border-radius: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+    font-size: 12px; line-height: 1.7; pointer-events: none;
+  }
+  .readout.on { display: block; }
+  .readout-hd { color: #0B0B0F; font-weight: 600; margin-bottom: 2px; white-space: nowrap; }
+  .readout-row { display: flex; align-items: center; color: #4E5969; white-space: nowrap; }
+  .readout-row i { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; }
+  .readout-row b { margin-left: auto; padding-left: 16px; color: #0B0B0F; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .tip { padding: 10px 0 20px; font-size: 12px; color: #86909C; }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <div class="brand"><span class="mark"><i></i><i></i><i></i><i></i></span>换挡时间可视化</div>
+    <div class="nav-meta">本地查看 · 无需联网</div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="head">
+    <h1>换挡时间可视化</h1>
+    <p>读取换挡统计 xlsx，查看所选时间列与档位切换。</p>
+  </div>
+
+  <section class="toolbar">
+    <div class="tb-row">
+      <label class="btn file-btn">选择 xlsx<input type="file" id="file" accept=".xlsx,.xls"></label>
+      <span class="file-name" id="fileName">未选择文件</span>
+      <label id="bookWrap" class="field" style="display:none">工作簿<select id="book"></select></label>
+      <label class="field">工作表<select id="sheet"></select></label>
+      <div class="dd" id="colDD">
+        <button class="btn dd-btn" type="button" id="colDDBtn"><span id="colDDText">时间列</span><span class="dd-arrow">▾</span></button>
+        <div class="dd-panel" id="colDDPanel"></div>
+      </div>
+      <span class="field" id="shiftField" style="display:none">
+        <span class="field-label">换挡类型</span>
+        <span class="dd" id="shiftDD">
+          <button class="btn dd-btn" type="button" id="shiftDDBtn"><span id="shiftDDText">全部类型</span><span class="dd-arrow">▾</span></button>
+          <span class="dd-panel" id="shiftDDPanel"></span>
+        </span>
+      </span>
+      <button class="btn" id="reset">重置缩放</button>
+      <span class="status" id="status">悬停查看数值</span>
+    </div>
+    <div class="tb-row tb-row2" id="statsRow" style="display:none;">
+      <div class="hline-stats" id="hlineStats"></div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </section>
+
+  <section class="chartbox" id="chartbox">
+    <div id="chart"></div>
+    <div class="cursor-layer" id="cursorLayer">
+      <div class="hline-band" id="hlineBand"></div>
+      <div class="hline upper" id="hlineUpper"></div>
+      <div class="hline lower" id="hlineLower"></div>
+      <div class="hline-tag upper" id="hlineUpperTag"></div>
+      <div class="hline-tag lower" id="hlineLowerTag"></div>
+      <div class="cursor-line" id="cursorLine"></div>
+      <div class="cursor-handle" id="cursorHandle"></div>
+      <div id="cursorDots"></div>
+    </div>
+    <div class="readout" id="readout"></div>
+    <div class="empty-tip" id="emptyTip">选择 xlsx 文件后显示曲线</div>
+  </section>
+
+  <div class="tip">点击并左右拖动竖线读数 · 拖动横线划分区间 · 滚轮以鼠标为中心缩放</div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // 与 ECharts grid 配置保持一致，用于竖线/横线像素换算
+  var GRID = { left: 68, right: 24, top: 42, bottom: 46 };
+  // 不同换挡类型的文字标注配色（1→2、2→1 排在最前）
+  var GEAR_PALETTE = ['#325AB4', '#C2410C', '#0E7490', '#7C3AED', '#B45309', '#BE185D', '#3F6212', '#0369A1', '#6D28D9', '#475569'];
+  // 时间列配色：沿用旧版三色，其余按关键字或调色板分配
+  var COL_PALETTE = ['#325AB4', '#CB2634', '#009A29', '#C2410C', '#0E7490', '#7C3AED', '#B45309', '#BE185D', '#3F6212', '#475569'];
+  // 元数据列（不作为绘图时间列）
+  var META_RE = /^(序号|文件|起始|结束|档位切换|是否|状态|步骤|.*序列|信号|原始值|含义|阶段|类型|次数|平均|合计|项目|值)/;
+
+  var chart = echarts.init(document.getElementById('chart'));
+  var book = null;
+  var rows = [];        // 当前工作表全部行
+  var viewRows = [];    // 按换挡类型筛选后的行
+  var allCols = [];     // 当前工作表识别到的时间列 [{ key, label, color }]
+  var colChecked = {};  // 列 -> bool
+  var shiftTypes = [];  // [{ value, label, count }]
+  var shiftChecked = {};// value -> bool
+  var gearColors = {};  // 换挡类型 -> 标注文字颜色
+  var hLines = { upper: null, lower: null, selected: null, dragging: null, hover: null };
+  var autoBooks = [];
+  var tipText = '选择 xlsx 文件后显示曲线';
+  var cursor = { no: null, selected: false, dragging: false, hover: false };
+
+  var box = document.getElementById('chartbox');
+  var msg = document.getElementById('msg');
+  var status = document.getElementById('status');
+  var emptyTip = document.getElementById('emptyTip');
+  var fileNameEl = document.getElementById('fileName');
+  var cursorLine = document.getElementById('cursorLine');
+  var cursorHandle = document.getElementById('cursorHandle');
+  var cursorDots = document.getElementById('cursorDots');
+  var readout = document.getElementById('readout');
+  var hlineBand = document.getElementById('hlineBand');
+  var hlineUpper = document.getElementById('hlineUpper');
+  var hlineLower = document.getElementById('hlineLower');
+  var hlineUpperTag = document.getElementById('hlineUpperTag');
+  var hlineLowerTag = document.getElementById('hlineLowerTag');
+  var hlineStats = document.getElementById('hlineStats');
+  var colDDBtn = document.getElementById('colDDBtn');
+  var colDDText = document.getElementById('colDDText');
+  var colDDPanel = document.getElementById('colDDPanel');
+  var shiftField = document.getElementById('shiftField');
+  var statsRow = document.getElementById('statsRow');
+  var shiftDDBtn = document.getElementById('shiftDDBtn');
+  var shiftDDText = document.getElementById('shiftDDText');
+  var shiftDDPanel = document.getElementById('shiftDDPanel');
+
+  function num(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  function str(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+  function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function shortGear(s) {
+    return str(s).replace(/档/g, '').replace(/\s/g, '');
+  }
+  function fmtMs(v) {
+    var n = Math.round(v * 10) / 10;
+    return String(n);
+  }
+  function normKeys(o) {
+    var r = {};
+    Object.keys(o).forEach(function (k) {
+      var kk = str(k);
+      if (kk !== '') r[kk] = o[k];
+    });
+    return r;
+  }
+  function findKey(o, candidates) {
+    var keys = Object.keys(o);
+    for (var i = 0; i < candidates.length; i++) {
+      for (var j = 0; j < keys.length; j++) {
+        if (keys[j] === candidates[i]) return keys[j];
+      }
+    }
+    for (var i2 = 0; i2 < candidates.length; i2++) {
+      for (var j2 = 0; j2 < keys.length; j2++) {
+        if (keys[j2].indexOf(candidates[i2]) >= 0) return keys[j2];
+      }
+    }
+    return null;
+  }
+  function setFileName(name) {
+    fileNameEl.textContent = name || '未选择文件';
+    fileNameEl.className = 'file-name' + (name ? ' on' : '');
+  }
+
+  /* ==================== 换挡类型筛选 ==================== */
+  function renderShiftFilter() {
+    if (!shiftTypes.length) {
+      shiftField.style.display = 'none';
+      shiftDDPanel.innerHTML = '';
+      return;
+    }
+    shiftField.style.display = 'inline-flex';
+    var n = 0;
+    shiftTypes.forEach(function (t) { if (shiftChecked[t.value]) n++; });
+    shiftDDText.textContent = (n === shiftTypes.length ? '全部类型' : (n === 0 ? '换挡类型 · 未选' : '换挡类型 · ' + n + '/' + shiftTypes.length));
+    var html =
+      '<div class="dd-actions">' +
+        '<button type="button" class="dd-act" data-act="all">全选</button>' +
+        '<button type="button" class="dd-act" data-act="none">清空</button>' +
+      '</div>' +
+      '<div class="dd-hint">选择要显示的换挡类型</div>';
+    shiftTypes.forEach(function (t) {
+      html += '<label class="dd-item"><input type="checkbox" class="shift" value="' + escHtml(t.value) + '"' +
+        (shiftChecked[t.value] ? ' checked' : '') + '><i class="dd-dot" style="background:' +
+        (gearColors[t.value] || '#86909C') + '"></i><span>' + escHtml(t.label) +
+        '</span><span class="dd-cnt">' + t.count + '</span></label>';
+    });
+    shiftDDPanel.innerHTML = html;
+
+    function afterChange() {
+      renderShiftFilter();
+      applyShiftFilter();
+      resetHLines();
+      render();
+    }
+    shiftDDPanel.querySelectorAll('.shift').forEach(function (el) {
+      el.addEventListener('change', function () {
+        shiftChecked[el.getAttribute('value')] = el.checked;
+        afterChange();
+      });
+    });
+    var allBtn = shiftDDPanel.querySelector('.dd-act[data-act="all"]');
+    var noneBtn = shiftDDPanel.querySelector('.dd-act[data-act="none"]');
+    if (allBtn) allBtn.addEventListener('click', function () {
+      shiftTypes.forEach(function (t) { shiftChecked[t.value] = true; });
+      afterChange();
+    });
+    if (noneBtn) noneBtn.addEventListener('click', function () {
+      shiftTypes.forEach(function (t) { shiftChecked[t.value] = false; });
+      afterChange();
+    });
+  }
+
+  function renderColFilter() {
+    var n = 0;
+    allCols.forEach(function (c) { if (colChecked[c.key]) n++; });
+    colDDText.textContent = '时间列 · ' + (allCols.length === 0 ? '无' : (n === 0 ? '未选' : n + '/' + allCols.length));
+    var html =
+      '<div class="dd-actions">' +
+        '<button type="button" class="dd-act" data-act="all">全选</button>' +
+        '<button type="button" class="dd-act" data-act="none">清空</button>' +
+      '</div>' +
+      '<div class="dd-hint">选择要绘制的时间列</div>';
+    allCols.forEach(function (c) {
+      html += '<label class="dd-item"><input type="checkbox" class="col" value="' + escHtml(c.key) + '"' +
+        (colChecked[c.key] ? ' checked' : '') + '><i class="dd-dot" style="background:' + c.color +
+        '"></i><span>' + escHtml(c.label) + '</span></label>';
+    });
+    colDDPanel.innerHTML = html;
+
+    function afterChange() {
+      renderColFilter();
+      resetHLines();
+      render();
+    }
+    colDDPanel.querySelectorAll('.col').forEach(function (el) {
+      el.addEventListener('change', function () {
+        colChecked[el.getAttribute('value')] = el.checked;
+        afterChange();
+      });
+    });
+    var allBtn = colDDPanel.querySelector('.dd-act[data-act="all"]');
+    var noneBtn = colDDPanel.querySelector('.dd-act[data-act="none"]');
+    if (allBtn) allBtn.addEventListener('click', function () {
+      allCols.forEach(function (c) { colChecked[c.key] = true; });
+      afterChange();
+    });
+    if (noneBtn) noneBtn.addEventListener('click', function () {
+      allCols.forEach(function (c) { colChecked[c.key] = false; });
+      afterChange();
+    });
+  }
+
+  function buildShiftFilter() {
+    var map = {};
+    rows.forEach(function (r) {
+      var g = r.gear || '未知';
+      if (!map[g]) map[g] = { value: g, label: shortGear(g), count: 0 };
+      map[g].count++;
+    });
+    var arr = Object.keys(map).map(function (k) { return map[k]; });
+    function prio(label) {
+      if (label === '1→2') return 0;
+      if (label === '2→1') return 1;
+      return 2;
+    }
+    arr.sort(function (a, b) {
+      var pa = prio(a.label), pb = prio(b.label);
+      if (pa !== pb) return pa - pb;
+      if (a.count !== b.count) return b.count - a.count;
+      return a.label < b.label ? -1 : (a.label > b.label ? 1 : 0);
+    });
+    shiftTypes = arr;
+    shiftChecked = {};
+    gearColors = {};
+    arr.forEach(function (t, i) {
+      shiftChecked[t.value] = true;
+      gearColors[t.value] = GEAR_PALETTE[i % GEAR_PALETTE.length];
+    });
+    renderShiftFilter();
+    applyShiftFilter();
+  }
+
+  function applyShiftFilter() {
+    viewRows = rows.filter(function (r) { return shiftChecked[r.gear || '未知'] !== false; });
+    var list = plottableRows();
+    if (list.length) {
+      var found = false;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].no === cursor.no) { found = true; break; }
+      }
+      if (!found) cursor.no = list[Math.floor(list.length / 4)].no;
+    } else {
+      cursor.no = null;
+    }
+  }
+
+  /* ==================== 数据加载 ==================== */
+  function loadSheet(name) {
+    msg.textContent = '';
+    if (!book || !book.Sheets[name]) {
+      rows = []; viewRows = []; shiftTypes = []; shiftChecked = {};
+      allCols = []; colChecked = {};
+      renderShiftFilter(); renderColFilter();
+      tipText = '没有可显示的数据';
+      render();
+      return;
+    }
+    var ws = book.Sheets[name];
+    var json = XLSX.utils.sheet_to_json(ws, { defval: '', raw: true });
+    var sample = json.length ? normKeys(json[0]) : {};
+    var kNo   = json.length ? findKey(sample, ['序号']) : null;
+    var kFile = json.length ? findKey(sample, ['文件']) : null;
+    var kGear = json.length ? findKey(sample, ['档位切换']) : null;
+    var kDup  = json.length ? findKey(sample, ['是否重复']) : null;
+
+    // 自动枚举当前表里的数值列作为可选时间列（兼容 Tep/Test/35D/40D 的不同列名）
+    var found = [];
+    Object.keys(sample).forEach(function (k) {
+      if (META_RE.test(k)) return;
+      var numeric = false;
+      for (var si = 0; si < json.length && si < 60; si++) {
+        if (num(normKeys(json[si])[k]) !== null) { numeric = true; break; }
+      }
+      if (numeric) found.push(k);
+    });
+    var prevChecked = colChecked;
+    allCols = found.map(function (k, i) {
+      var color = COL_PALETTE[i % COL_PALETTE.length];
+      if (k === '摘档(ms)' || /摘档/.test(k)) color = '#325AB4';
+      else if (k === '调速(ms)' || /调速/.test(k)) color = '#CB2634';
+      else if (k === '进档(ms)' || /进档/.test(k)) color = '#009A29';
+      return { key: k, label: k.replace(/\s*\(ms\)\s*$/, ''), color: color };
+    });
+    colChecked = {};
+    allCols.forEach(function (c) {
+      if (prevChecked.hasOwnProperty(c.key)) colChecked[c.key] = !!prevChecked[c.key];
+      else colChecked[c.key] = /摘档|调速|进档/.test(c.key);
+    });
+    var hasChecked = false;
+    for (var ck in colChecked) { if (colChecked[ck]) { hasChecked = true; break; } }
+    if (!hasChecked && allCols.length) colChecked[allCols[0].key] = true;
+    renderColFilter();
+
+    rows = [];
+    json.forEach(function (raw, i) {
+      var o = normKeys(raw);
+      var rec = {
+        no: num(kNo ? o[kNo] : null),
+        file: kFile ? str(o[kFile]) : '',
+        gear: kGear ? str(o[kGear]) : '',
+        dup: kDup ? str(o[kDup]) : ''
+      };
+      if (rec.no === null) rec.no = i + 1;
+      if (rec.gear === '') rec.gear = '未知';
+      allCols.forEach(function (c) { rec[c.key] = num(o[c.key]); });
+      rows.push(rec);
+    });
+
+    cursor.no = null;
+    cursor.selected = false;
+    cursor.dragging = false;
+    cursor.hover = false;
+
+    if (rows.length === 0) {
+      viewRows = []; shiftTypes = []; shiftChecked = {};
+      renderShiftFilter();
+      tipText = '没有可显示的数据';
+    } else {
+      buildShiftFilter();
+    }
+    resetHLines();
+    render();
+  }
+
+  function resetEmptyData(tip) {
+    rows = []; viewRows = []; shiftTypes = []; shiftChecked = {}; gearColors = {};
+    cursor.no = null; cursor.selected = false; cursor.dragging = false; cursor.hover = false;
+    renderShiftFilter();
+    resetHLines();
+    tipText = tip;
+    render();
+  }
+
+  function loadWorkbook(buffer, fileName) {
+    msg.textContent = '';
+    try {
+      book = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+      colChecked = {};
+      var selSheet = document.getElementById('sheet');
+      selSheet.innerHTML = '';
+      book.SheetNames.forEach(function (n) {
+        var op = document.createElement('option');
+        op.value = n; op.textContent = n;
+        selSheet.appendChild(op);
+      });
+      setFileName(fileName);
+      // 优先精确匹配「换挡事件」，其次匹配含「换挡事件」的工作表（如 中桥换挡事件 / 后桥换挡事件）
+      var targetName = null;
+      for (var si = 0; si < book.SheetNames.length; si++) {
+        if (book.SheetNames[si] === '换挡事件') { targetName = book.SheetNames[si]; break; }
+      }
+      if (!targetName) {
+        for (var sj = 0; sj < book.SheetNames.length; sj++) {
+          var nm = book.SheetNames[sj];
+          if (nm.indexOf('换挡事件') < 0) continue;
+          if (!targetName) targetName = nm;
+          // 中桥/后桥双表时优先落在非空表
+          var probe = XLSX.utils.sheet_to_json(book.Sheets[nm], { defval: '', raw: true });
+          if (probe.length) { targetName = nm; break; }
+        }
+      }
+      if (!targetName) {
+        resetEmptyData('未找到「换挡事件」工作表');
+        msg.textContent = '未找到「换挡事件」工作表，请选择 换挡统计.xlsx。';
+        return;
+      }
+      selSheet.value = targetName;
+      loadSheet(targetName);
+    } catch (err) {
+      resetEmptyData('未能读取数据');
+      msg.textContent = '读取失败：' + err.message;
+    }
+  }
+
+  function selectedCols() {
+    return allCols.filter(function (c) { return !!colChecked[c.key]; });
+  }
+  // 当前勾选的时间列里至少有一个数值的事件行（用于游标吸附）
+  function plottableRows() {
+    var cols = selectedCols();
+    return viewRows.filter(function (r) {
+      for (var i = 0; i < cols.length; i++) {
+        if (r[cols[i].key] !== null && r[cols[i].key] !== undefined) return true;
+      }
+      return false;
+    });
+  }
+
+  /* ==================== 图表渲染 ==================== */
+  function render() {
+    var cols = selectedCols();
+    var shiftSelCount = 0;
+    for (var sk in shiftChecked) { if (shiftChecked[sk]) shiftSelCount++; }
+    var showLabel = shiftSelCount > 1; // 仅选择多种换挡类型时才标注
+    var hasData = false;
+    var xMin = 0, xMax = 1;
+    if (viewRows.length) {
+      xMin = viewRows[0].no;
+      xMax = viewRows[0].no;
+      for (var xi = 1; xi < viewRows.length; xi++) {
+        if (viewRows[xi].no < xMin) xMin = viewRows[xi].no;
+        if (viewRows[xi].no > xMax) xMax = viewRows[xi].no;
+      }
+      if (xMin === xMax) { xMin -= 1; xMax += 1; }
+    }
+    var series = cols.map(function (c, ci) {
+      var data = [];
+      var labelOn = showLabel && ci === 0; // 多条时间列时只在第一条序列上标注，避免重复
+      viewRows.forEach(function (r) {
+        var v = r[c.key];
+        if (v === null) return;
+        data.push({
+          value: [r.no, v],
+          gear: r.gear, file: r.file, dup: r.dup,
+          label: { show: labelOn, color: gearColors[r.gear] || '#4E5969' }
+        });
+      });
+      if (data.length) hasData = true;
+      return {
+        name: c.label,
+        type: 'scatter',
+        symbolSize: 8,
+        itemStyle: { color: c.color },
+        data: data,
+        label: {
+          show: showLabel && ci === 0,
+          position: 'top',
+          distance: 5,
+          fontSize: 10,
+          fontWeight: 600,
+          color: '#4E5969',
+          textBorderColor: '#FFFFFF',
+          textBorderWidth: 2,
+          formatter: function (p) { return shortGear(p.data.gear); }
+        },
+        labelLayout: { hideOverlap: true },
+        emphasis: { focus: 'series', scale: 1.3 }
+      };
+    });
+
+    var emptyMsg = tipText;
+    if (!hasData) {
+      if (allCols.length && !cols.length) emptyMsg = '未选择时间列 · 请在「时间列」下拉框中勾选';
+      else if (shiftTypes.length && shiftSelCount === 0) emptyMsg = '未选择换挡类型 · 请在「换挡类型」下拉框中勾选';
+    }
+    emptyTip.textContent = emptyMsg;
+    emptyTip.style.display = hasData ? 'none' : 'block';
+    chart.getDom().style.visibility = hasData ? 'visible' : 'hidden';
+
+    chart.setOption({
+      animation: false,
+      grid: { left: GRID.left, right: GRID.right, top: GRID.top, bottom: GRID.bottom },
+      tooltip: {
+        trigger: 'item',
+        confine: true,
+        backgroundColor: '#FFFFFF',
+        borderColor: '#E5E6EB',
+        borderWidth: 1,
+        padding: [10, 12],
+        textStyle: { color: '#1D2129', fontSize: 12 },
+        extraCssText: 'box-shadow: 0 4px 16px rgba(0,0,0,0.08); border-radius: 4px;',
+        formatter: function (p) {
+          var d = p.data;
+          var html = '<b>' + p.seriesName + '</b><br>' +
+                     '序号 ' + d.value[0] + '　档位 ' + d.gear + '<br>' +
+                     '时间 ' + d.value[1] + ' ms';
+          if (d.file) html += '<br>文件 ' + d.file;
+          if (d.dup && d.dup !== 'N') html += '<br>重复 ' + d.dup;
+          return html;
+        }
+      },
+      legend: {
+        data: cols.map(function (c) { return c.label; }),
+        top: 8, icon: 'circle', itemWidth: 9, itemHeight: 9, itemGap: 18,
+        textStyle: { color: '#4E5969', fontSize: 12 }
+      },
+      xAxis: {
+        type: 'value',
+        name: '序号',
+        nameLocation: 'middle',
+        nameGap: 28,
+        nameTextStyle: { color: '#86909C', fontSize: 12 },
+        min: xMin, max: xMax,
+        axisLine: { lineStyle: { color: '#E5E6EB' } },
+        axisTick: { show: false },
+        axisLabel: { color: '#86909C', fontSize: 11, formatter: function (v) { return String(Math.round(v)); } },
+        splitLine: { show: true, lineStyle: { color: '#F2F3F5' } }
+      },
+      yAxis: {
+        type: 'value',
+        name: '时间 (ms)',
+        nameLocation: 'middle',
+        nameGap: 46,
+        nameTextStyle: { color: '#86909C', fontSize: 12 },
+        min: function (v) { return Math.max(0, Math.floor(v.min)); },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: '#86909C', fontSize: 11 },
+        splitLine: { show: true, lineStyle: { color: '#F2F3F5' } }
+      },
+      dataZoom: [
+        { type: 'inside', xAxisIndex: 0, start: 0, end: 100, zoomOnMouseWheel: false, moveOnMouseWheel: false },
+        { type: 'inside', yAxisIndex: 0, start: 0, end: 100, zoomOnMouseWheel: false, moveOnMouseWheel: false }
+      ],
+      series: series
+    }, true);
+
+    updateCursor();
+    updateHLines();
+  }
+
+  /* ==================== 可拖动竖线（游标） ==================== */
+  function plotRect() {
+    return {
+      left: GRID.left,
+      right: box.clientWidth - GRID.right,
+      top: GRID.top,
+      bottom: box.clientHeight - GRID.bottom
+    };
+  }
+  function hideCursorUi() {
+    cursorLine.style.display = 'none';
+    cursorHandle.style.display = 'none';
+    cursorDots.innerHTML = '';
+    readout.className = 'readout';
+  }
+  function cursorPixel() {
+    if (cursor.no === null) return NaN;
+    return chart.convertToPixel({ xAxisIndex: 0 }, cursor.no);
+  }
+  function hitCursor(p) {
+    if (!plottableRows().length || cursor.no === null) return false;
+    var px = cursorPixel();
+    if (!isFinite(px)) return false;
+    var r = plotRect();
+    if (px < r.left - 6 || px > r.right + 6) return false;
+    return Math.abs(p.x - px) <= 7 && p.y >= r.top - 28 && p.y <= r.bottom + 4;
+  }
+  function moveCursorToPixel(px) {
+    var list = plottableRows();
+    if (!list.length) return;
+    var r = plotRect();
+    if (px < r.left) px = r.left;
+    if (px > r.right) px = r.right;
+    var xv = chart.convertFromPixel({ xAxisIndex: 0 }, px);
+    if (!isFinite(xv)) return;
+    var best = list[0], bestD = Math.abs(list[0].no - xv);
+    for (var i = 1; i < list.length; i++) {
+      var d = Math.abs(list[i].no - xv);
+      if (d < bestD) { bestD = d; best = list[i]; }
+    }
+    cursor.no = best.no;
+    updateCursor();
+  }
+  function updateCursor() {
+    var list = plottableRows();
+    if (!list.length || cursor.no === null) { hideCursorUi(); return; }
+    var row = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].no === cursor.no) { row = list[i]; break; }
+    }
+    if (!row) {
+      row = list[0];
+      cursor.no = row.no;
+    }
+    var px = cursorPixel();
+    var r = plotRect();
+    if (!isFinite(px) || px < r.left - 1 || px > r.right + 1) { hideCursorUi(); return; }
+
+    var active = cursor.selected || cursor.dragging;
+    cursorLine.style.display = 'block';
+    cursorLine.style.left = px + 'px';
+    cursorLine.style.top = r.top + 'px';
+    cursorLine.style.height = Math.max(0, r.bottom - r.top) + 'px';
+    cursorLine.className = 'cursor-line' + (active ? ' sel' : (cursor.hover ? ' hover' : ''));
+
+    cursorHandle.style.display = (active || cursor.hover) ? 'block' : 'none';
+    cursorHandle.style.left = px + 'px';
+    cursorHandle.style.top = Math.max(2, r.top - 26) + 'px';
+    cursorHandle.textContent = row.no;
+
+    var cols = selectedCols();
+    var dotsHtml = '';
+    var roHtml = '<div class="readout-hd">序号 ' + row.no + ' · ' + escHtml(row.gear) + '</div>';
+    for (var c = 0; c < cols.length; c++) {
+      var col = cols[c];
+      var v = row[col.key];
+      if (v !== null && v !== undefined && (active || cursor.hover)) {
+        var py = chart.convertToPixel({ yAxisIndex: 0 }, v);
+        if (isFinite(py) && py >= r.top - 1 && py <= r.bottom + 1) {
+          dotsHtml += '<span class="cursor-dot" style="left:' + px + 'px;top:' + py + 'px;background:' + col.color + '"></span>';
+        }
+      }
+      roHtml += '<div class="readout-row"><i style="background:' + col.color + '"></i>' + col.label +
+        '<b>' + (v === null || v === undefined ? '—' : fmtMs(v) + ' ms') + '</b></div>';
+    }
+    cursorDots.innerHTML = dotsHtml;
+    readout.innerHTML = roHtml;
+    readout.className = 'readout' + (active ? ' on' : '');
+  }
+
+  /* ==================== 两根横线（上界 / 下界）与区间统计 ==================== */
+  function resetHLines() {
+    hLines.selected = null;
+    hLines.dragging = null;
+    hLines.hover = null;
+    // 初始上界/下界固定为 350 / 50 ms（不再用 P75/P25）
+    // 间距 300ms >= 0.1ms，且均为非负；拖动夹取见 moveHLineToPixel
+    hLines.lower = 50;
+    hLines.upper = 350;
+  }
+
+  function hLinePixel(line) {
+    var v = line === 'upper' ? hLines.upper : hLines.lower;
+    if (v === null || v === undefined) return NaN;
+    return chart.convertToPixel({ yAxisIndex: 0 }, v);
+  }
+
+  function hitHLine(p) {
+    if (hLines.upper === null || hLines.lower === null || !plottableRows().length) return null;
+    var r = plotRect();
+    if (p.x < r.left - 4 || p.x > r.right + 4) return null;
+    var best = null, bestD = 8;
+    var yu = hLinePixel('upper');
+    if (isFinite(yu) && yu >= r.top - 2 && yu <= r.bottom + 2) {
+      var du = Math.abs(p.y - yu);
+      if (du <= bestD) { bestD = du; best = 'upper'; }
+    }
+    var yl = hLinePixel('lower');
+    if (isFinite(yl) && yl >= r.top - 2 && yl <= r.bottom + 2) {
+      var dl = Math.abs(p.y - yl);
+      if (dl < bestD) { bestD = dl; best = 'lower'; }
+    }
+    return best;
+  }
+
+  function moveHLineToPixel(line, py) {
+    if (hLines.upper === null || hLines.lower === null) return;
+    var r = plotRect();
+    if (py < r.top) py = r.top;
+    if (py > r.bottom) py = r.bottom;
+    var v = chart.convertFromPixel({ yAxisIndex: 0 }, py);
+    if (!isFinite(v)) return;
+    v = Math.round(v * 10) / 10;
+    if (v < 0) v = 0;
+    if (line === 'upper') {
+      if (v < hLines.lower + 0.1) v = Math.round((hLines.lower + 0.1) * 10) / 10;
+      hLines.upper = v;
+    } else {
+      if (v > hLines.upper - 0.1) v = Math.round((hLines.upper - 0.1) * 10) / 10;
+      hLines.lower = v;
+    }
+    updateHLines();
+  }
+
+  function hLineStats() {
+    var cols = selectedCols();
+    var items = [];
+    cols.forEach(function (c) {
+      var sum = 0, cnt = 0, above = 0, below = 0;
+      viewRows.forEach(function (r) {
+        var v = r[c.key];
+        if (v === null || v === undefined) return;
+        if (v > hLines.upper) above++;
+        else if (v < hLines.lower) below++;
+        else { sum += v; cnt++; }
+      });
+      items.push({
+        label: c.label, color: c.color,
+        avg: cnt ? sum / cnt : null,
+        above: above,
+        below: below
+      });
+    });
+    return items;
+  }
+
+  function fmtStat(v) {
+    if (v === null || v === undefined) return '—';
+    return fmtMs(v) + ' ms';
+  }
+  function fmtCount(v) {
+    return (v === null || v === undefined ? 0 : v) + ' 个';
+  }
+
+  function updateHLineStatsBar() {
+    if (!viewRows.length || !plottableRows().length || hLines.upper === null || hLines.lower === null) {
+      hlineStats.className = 'hline-stats';
+      hlineStats.innerHTML = '';
+      statsRow.style.display = 'none';
+      return;
+    }
+    var items = hLineStats();
+    var multi = items.length > 1;
+    function valsHtml(key, fmt) {
+      return items.map(function (it) {
+        return '<span class="hs-v"><i style="background:' + it.color + '"></i>' +
+          (multi ? it.label + ' ' : '') + '<b>' + fmt(it[key]) + '</b></span>';
+      }).join('');
+    }
+    var r = plotRect();
+    var yu = hLinePixel('upper'), yl = hLinePixel('lower');
+    var outView = (isFinite(yu) && (yu < r.top - 1 || yu > r.bottom + 1)) ||
+                  (isFinite(yl) && (yl < r.top - 1 || yl > r.bottom + 1));
+    hlineStats.innerHTML =
+      '<div class="hs-block"><span class="hs-label">区间平均</span><span class="hs-vals">' + valsHtml('avg', fmtStat) + '</span></div>' +
+      '<div class="hs-block"><span class="hs-label">&gt; 上界 样本数</span><span class="hs-vals">' + valsHtml('above', fmtCount) + '</span></div>' +
+      '<div class="hs-block"><span class="hs-label">&lt; 下界 样本数</span><span class="hs-vals">' + valsHtml('below', fmtCount) + '</span></div>' +
+      '<div class="hs-lines">' +
+        '<span class="hs-v"><i style="background:#C2410C"></i>上界 <b>' + fmtMs(hLines.upper) + ' ms</b></span>' +
+        '<span class="hs-v"><i style="background:#0E7490"></i>下界 <b>' + fmtMs(hLines.lower) + ' ms</b></span>' +
+        (outView ? '<span class="hs-label">线在视野外 · 统计仍按设定值</span>' : '') +
+      '</div>';
+    hlineStats.className = 'hline-stats on';
+    statsRow.style.display = '';
+  }
+
+  function updateHLines() {
+    if (!viewRows.length || !plottableRows().length || hLines.upper === null || hLines.lower === null) {
+      hlineBand.style.display = 'none';
+      hlineUpper.style.display = 'none';
+      hlineLower.style.display = 'none';
+      hlineUpperTag.style.display = 'none';
+      hlineLowerTag.style.display = 'none';
+      updateHLineStatsBar();
+      return;
+    }
+    var r = plotRect();
+    var yUp = hLinePixel('upper');
+    var yLo = hLinePixel('lower');
+    var upVisible = isFinite(yUp) && yUp >= r.top - 1 && yUp <= r.bottom + 1;
+    var loVisible = isFinite(yLo) && yLo >= r.top - 1 && yLo <= r.bottom + 1;
+
+    hlineUpper.style.display = upVisible ? 'block' : 'none';
+    hlineUpper.style.top = yUp + 'px';
+    hlineUpper.className = 'hline upper' + ((hLines.selected === 'upper' || hLines.dragging === 'upper') ? ' sel' : (hLines.hover === 'upper' ? ' hover' : ''));
+    hlineLower.style.display = loVisible ? 'block' : 'none';
+    hlineLower.style.top = yLo + 'px';
+    hlineLower.className = 'hline lower' + ((hLines.selected === 'lower' || hLines.dragging === 'lower') ? ' sel' : (hLines.hover === 'lower' ? ' hover' : ''));
+
+    hlineUpperTag.textContent = '上界 ' + fmtMs(hLines.upper) + ' ms';
+    hlineUpperTag.style.display = upVisible ? 'block' : 'none';
+    hlineUpperTag.style.top = yUp + 'px';
+    hlineUpperTag.className = 'hline-tag upper' + ((hLines.selected === 'upper' || hLines.dragging === 'upper') ? ' sel' : '');
+    hlineLowerTag.textContent = '下界 ' + fmtMs(hLines.lower) + ' ms';
+    hlineLowerTag.style.display = loVisible ? 'block' : 'none';
+    hlineLowerTag.style.top = yLo + 'px';
+    hlineLowerTag.className = 'hline-tag lower' + ((hLines.selected === 'lower' || hLines.dragging === 'lower') ? ' sel' : '');
+
+    if (upVisible && loVisible && (yLo - yUp) >= 1) {
+      hlineBand.style.display = 'block';
+      hlineBand.style.top = yUp + 'px';
+      hlineBand.style.height = (yLo - yUp) + 'px';
+    } else {
+      hlineBand.style.display = 'none';
+    }
+    updateHLineStatsBar();
+  }
+
+  /* ==================== 鼠标交互：竖线拖拽 / 横线拖拽 / 滚轮缩放 ==================== */
+  function localXY(e) {
+    var r = box.getBoundingClientRect();
+    return { x: e.clientX - r.left - box.clientLeft, y: e.clientY - r.top - box.clientTop };
+  }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  box.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var p = localXY(e);
+    var r = plotRect();
+    if (p.x < r.left || p.x > r.right || p.y < r.top || p.y > r.bottom) return;
+    var hHit = hitHLine(p);
+    if (hHit) {
+      hLines.dragging = hHit;
+      hLines.selected = hHit;
+      hLines.hover = null;
+      cursor.hover = false;
+      box.style.cursor = 'ns-resize';
+      updateHLines();
+      updateCursor();
+      if (e.preventDefault) e.preventDefault();
+      return;
+    }
+    // CANoe Graphics 风格：左键按下即抓住竖线，按住可左右拖动
+    if (plottableRows().length) {
+      cursor.dragging = true;
+      cursor.selected = true;
+      cursor.hover = false;
+      hLines.selected = null;
+      hLines.hover = null;
+      box.style.cursor = 'grabbing';
+      moveCursorToPixel(p.x);
+      updateHLines();
+      if (e.preventDefault) e.preventDefault();
+    }
+  });
+
+  box.addEventListener('mousemove', function (e) {
+    var p = localXY(e);
+    if (hLines.dragging) { moveHLineToPixel(hLines.dragging, p.y); return; }
+    if (cursor.dragging) { moveCursorToPixel(p.x); return; }
+    var hHit = hitHLine(p);
+    var newHoverH = hHit || null;
+    var newHoverV = (!newHoverH && hitCursor(p)) ? true : false;
+    if (newHoverH !== hLines.hover || newHoverV !== cursor.hover) {
+      hLines.hover = newHoverH;
+      cursor.hover = newHoverV;
+      box.style.cursor = newHoverH ? 'ns-resize' : (newHoverV ? 'ew-resize' : 'crosshair');
+      updateCursor();
+      updateHLines();
+    }
+    var v = chart.convertFromPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [p.x, p.y]);
+    if (v && isFinite(v[0]) && isFinite(v[1])) {
+      status.textContent = '序号 ' + v[0].toFixed(1) + '　时间 ' + v[1].toFixed(1) + ' ms';
+    }
+  });
+
+  window.addEventListener('mouseup', function () {
+    if (hLines.dragging) {
+      hLines.dragging = null;
+      box.style.cursor = 'ns-resize';
+      updateHLines();
+      return;
+    }
+    if (cursor.dragging) {
+      cursor.dragging = false;
+      box.style.cursor = 'ew-resize';
+      updateCursor();
+    }
+  });
+
+  box.addEventListener('mouseleave', function () {
+    var changed = false;
+    if (cursor.hover) { cursor.hover = false; changed = true; }
+    if (hLines.hover) { hLines.hover = null; changed = true; }
+    if (changed && !cursor.dragging && !hLines.dragging) {
+      box.style.cursor = 'crosshair';
+      updateCursor();
+      updateHLines();
+    }
+    if (!cursor.dragging && !hLines.dragging) status.textContent = '悬停查看数值';
+  });
+
+  // 滚轮以鼠标位置为中心缩放 X/Y；覆盖双横线区域
+  box.addEventListener('wheel', function (e) {
+    if (!plottableRows().length) return;
+    e.preventDefault();
+    var p = localXY(e);
+    var r = plotRect();
+    var px = clamp(p.x, r.left, r.right);
+    var py = clamp(p.y, r.top, r.bottom);
+    var xL = chart.convertFromPixel({ xAxisIndex: 0 }, r.left);
+    var xR = chart.convertFromPixel({ xAxisIndex: 0 }, r.right);
+    var yB = chart.convertFromPixel({ yAxisIndex: 0 }, r.bottom);
+    var yT = chart.convertFromPixel({ yAxisIndex: 0 }, r.top);
+    var atX = chart.convertFromPixel({ xAxisIndex: 0 }, px);
+    var atY = chart.convertFromPixel({ yAxisIndex: 0 }, py);
+    if (![xL, xR, yB, yT, atX, atY].every(function (v) { return isFinite(v); })) return;
+    var dy = e.deltaY;
+    if (!dy && e.wheelDelta) dy = -e.wheelDelta;
+    var factor = dy > 0 ? 1.22 : 0.82;
+    var nxL = atX - (atX - xL) * factor;
+    var nxR = atX + (xR - atX) * factor;
+    var nyB = Math.max(0, atY - (atY - yB) * factor);
+    var nyT = atY + (yT - atY) * factor;
+    if (nxR - nxL < 0.5 || nyT - nyB < 0.5) return;
+    chart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: nxL, endValue: nxR });
+    chart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 1, startValue: nyB, endValue: nyT });
+    updateCursor();
+    updateHLines();
+  }, { passive: false });
+
+  chart.on('dataZoom', function () { updateCursor(); updateHLines(); });
+  window.addEventListener('resize', function () { chart.resize(); updateCursor(); updateHLines(); });
+
+  /* ==================== 其他控件 ==================== */
+  document.getElementById('reset').addEventListener('click', function () {
+    chart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, start: 0, end: 100 });
+    chart.dispatchAction({ type: 'dataZoom', dataZoomIndex: 1, start: 0, end: 100 });
+    updateCursor();
+    updateHLines();
+  });
+  function closeDDs() {
+    colDDPanel.className = 'dd-panel';
+    shiftDDPanel.className = 'dd-panel';
+  }
+  function bindDD(btn, panel) {
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var wasOn = panel.className.indexOf(' on') >= 0;
+      closeDDs();
+      if (!wasOn) panel.className = 'dd-panel on';
+    });
+    panel.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+  bindDD(colDDBtn, colDDPanel);
+  bindDD(shiftDDBtn, shiftDDPanel);
+  document.addEventListener('click', closeDDs);
+
+  document.getElementById('file').addEventListener('change', function (e) {
+    var f = e.target.files[0];
+    if (!f) return;
+    autoBooks = [];
+    document.getElementById('bookWrap').style.display = 'none';
+    msg.textContent = '正在读取 ' + f.name + ' ...';
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      loadWorkbook(ev.target.result, f.name);
+    };
+    reader.readAsArrayBuffer(f);
+  });
+  document.getElementById('sheet').addEventListener('change', function (e) {
+    loadSheet(e.target.value);
+  });
+
+  render();
+
+  /* ==================== 工具箱注入的 xlsx 自动加载 ==================== */
+  function decodeB64(b64) {
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+  function showAutoBook(idx) {
+    var b = autoBooks[idx];
+    if (!b) return;
+    try { loadWorkbook(decodeB64(b.b64), b.name); }
+    catch (errAuto) {
+      resetEmptyData('未能读取数据');
+      msg.textContent = '自动加载失败：' + errAuto.message;
+    }
+  }
+  var autoList = window.__AUTO_XLSX_LIST || null;
+  if (!autoList && window.__AUTO_XLSX_B64) {
+    autoList = [{ name: window.__AUTO_XLSX_NAME || '', b64: window.__AUTO_XLSX_B64 }];
+  }
+  if (autoList && autoList.length) {
+    autoBooks = autoList;
+    if (autoBooks.length > 1) {
+      var bookSel = document.getElementById('book');
+      bookSel.innerHTML = '';
+      autoBooks.forEach(function (b, idx) {
+        var op = document.createElement('option');
+        op.value = String(idx); op.textContent = b.name;
+        bookSel.appendChild(op);
+      });
+      document.getElementById('bookWrap').style.display = '';
+      bookSel.addEventListener('change', function () { showAutoBook(parseInt(bookSel.value, 10) || 0); });
+    }
+    showAutoBook(0);
+  }
+})();
+</script>
+</body>
+</html>

@@ -2497,7 +2497,7 @@ function Get-Stat3 {
     return @(($sum / $List.Count), $mx, $mn)
 }
 
-$pkg = New-Book -Path $OutFile -Names @('中桥换挡事件', '后桥换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '后桥换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
 $sheetNo = 1
 
 # ---------------- sheet1/2 换挡事件 ----------------
