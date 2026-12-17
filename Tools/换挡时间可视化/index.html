@@ -232,7 +232,7 @@
   // 时间列配色：沿用旧版三色，其余按关键字或调色板分配
   var COL_PALETTE = ['#325AB4', '#CB2634', '#009A29', '#C2410C', '#0E7490', '#7C3AED', '#B45309', '#BE185D', '#3F6212', '#475569'];
   // 元数据列（不作为绘图时间列）
-  var META_RE = /^(序号|文件|起始|结束|档位切换|是否|状态|步骤|.*序列|信号|原始值|含义|阶段|类型|次数|平均|合计|项目|值)/;
+  var META_RE = /^(序号|文件|桥|起始|结束|档位切换|是否|状态|步骤|.*序列|信号|原始值|含义|阶段|类型|次数|平均|合计|项目|值)/;
 
   var chart = echarts.init(document.getElementById('chart'));
   var book = null;
@@ -466,6 +466,7 @@
     var kFile = json.length ? findKey(sample, ['文件']) : null;
     var kGear = json.length ? findKey(sample, ['档位切换']) : null;
     var kDup  = json.length ? findKey(sample, ['是否重复']) : null;
+    var kAxle = json.length ? findKey(sample, ['桥', '桥别']) : null;
 
     // 自动枚举当前表里的数值列作为可选时间列（兼容 Tep/Test/35D/40D 的不同列名）
     var found = [];
@@ -502,7 +503,8 @@
         no: num(kNo ? o[kNo] : null),
         file: kFile ? str(o[kFile]) : '',
         gear: kGear ? str(o[kGear]) : '',
-        dup: kDup ? str(o[kDup]) : ''
+        dup: kDup ? str(o[kDup]) : '',
+        axle: kAxle ? str(o[kAxle]) : ''
       };
       if (rec.no === null) rec.no = i + 1;
       if (rec.gear === '') rec.gear = '未知';
@@ -615,7 +617,7 @@
         if (v === null) return;
         data.push({
           value: [r.no, v],
-          gear: r.gear, file: r.file, dup: r.dup,
+          gear: r.gear, file: r.file, dup: r.dup, axle: r.axle,
           label: { show: labelOn, color: gearColors[r.gear] || '#4E5969' }
         });
       });
@@ -668,6 +670,7 @@
           var html = '<b>' + p.seriesName + '</b><br>' +
                      '序号 ' + d.value[0] + '　档位 ' + d.gear + '<br>' +
                      '时间 ' + d.value[1] + ' ms';
+          if (d.axle) html += '<br>桥 ' + d.axle;
           if (d.file) html += '<br>文件 ' + d.file;
           if (d.dup && d.dup !== 'N') html += '<br>重复 ' + d.dup;
           return html;
@@ -785,7 +788,7 @@
 
     var cols = selectedCols();
     var dotsHtml = '';
-    var roHtml = '<div class="readout-hd">序号 ' + row.no + ' · ' + escHtml(row.gear) + '</div>';
+    var roHtml = '<div class="readout-hd">序号 ' + row.no + (row.axle ? ' · ' + escHtml(row.axle) : '') + ' · ' + escHtml(row.gear) + '</div>';
     for (var c = 0; c < cols.length; c++) {
       var col = cols[c];
       var v = row[col.key];

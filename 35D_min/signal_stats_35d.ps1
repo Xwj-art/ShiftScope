@@ -4,7 +4,7 @@
 #  与旧版（signal_stats.ps1，角度驱动）的区别：
 #    · 事件起点 = 目标档跳变；终点 = 当前档追上目标档        （不再用拨叉角度）
 #    · 支持一次分析多个文件，每张表带「文件」列，不跨文件拼接
-#    · 输出 7 个 sheet：中桥/后桥换挡事件、切换统计、过程时长汇总、
+#    · 输出 6 个 sheet：换挡事件（含中后桥）、切换统计、过程时长汇总、
 #                        状态分段、文件清单、数据校验
 #    · 每个事件输出完整「状态序列」，未发生的阶段用 /
 #
@@ -2497,18 +2497,18 @@ function Get-Stat3 {
     return @(($sum / $List.Count), $mx, $mn)
 }
 
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '后桥换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
 $sheetNo = 1
 
-# ---------------- sheet1/2 换挡事件 ----------------
+# ---------------- sheet1 换挡事件（中桥全部在前，后桥拼接到其后） ----------------
+$sh = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6, 24, 10, 13, 13, 10, 14, 8, 50, 10, 10, 10, 10, 11)
+Add-SheetRow -Sheet $sh -Bold $true -Values @('序号', '文件', '桥', '起始(s)', '结束(s)', '时长(ms)', '档位切换', '是否失败', '状态序列', '降扭(ms)', '摘档(ms)', '调速(ms)', '进档(ms)', '未归属(ms)')
+$seqE = 0
 foreach ($bk in @('中桥', '后桥')) {
-    $sh = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6, 24, 13, 13, 10, 14, 8, 50, 10, 10, 10, 10, 11)
-    Add-SheetRow -Sheet $sh -Bold $true -Values @('序号', '文件', '起始(s)', '结束(s)', '时长(ms)', '档位切换', '是否失败', '状态序列', '降扭(ms)', '摘档(ms)', '调速(ms)', '进档(ms)', '未归属(ms)')
-    $seqE = 0
     foreach ($ev in $gearEvents[$bk]) {
         $seqE++
         Add-SheetRow -Sheet $sh -Bold $false -Values @(
-            [int]$seqE, [string]$ev.File,
+            [int]$seqE, [string]$ev.File, [string]$bk,
             [double][math]::Round([double]$ev.T0, 6),
             [double][math]::Round([double]$ev.T1, 6),
             [double][math]::Round([double]$ev.DurMs, 1),
@@ -2520,11 +2520,11 @@ foreach ($bk in @('中桥', '后桥')) {
             [double][math]::Round([double]$ev.Unassigned, 1)
         )
     }
-    Close-SheetXml -Sheet $sh
-    $sheetNo++
 }
+Close-SheetXml -Sheet $sh
+$sheetNo++
 
-# ---------------- sheet3 切换统计 ----------------
+# ---------------- sheet2 切换统计 ----------------
 $sh3 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(24, 8, 16, 8, 14, 14)
 Add-SheetRow -Sheet $sh3 -Bold $true -Values @('文件', '桥', '切换类型', '次数', '平均时长(ms)', '合计(ms)')
 $sheetNo++
@@ -2561,7 +2561,7 @@ foreach ($k in ($Cfg.CurrMap.Keys | Sort-Object { [int]$_ })) {
 }
 Close-SheetXml -Sheet $sh3
 
-# ---------------- sheet4 过程时长汇总 ----------------
+# ---------------- sheet3 过程时长汇总 ----------------
 $metricNames = @('总时长', '降扭', '摘档', '调速', '进档')
 $w4 = @(24, 8, 16, 8)
 for ($q = 0; $q -lt 15; $q++) { $w4 += 9 }
@@ -2616,7 +2616,7 @@ foreach ($bk in @('中桥', '后桥')) {
 }
 Close-SheetXml -Sheet $shS
 
-# ---------------- sheet5 状态分段 ----------------
+# ---------------- sheet4 状态分段 ----------------
 $sh4 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(8, 24, 13, 13, 11, 9, 18, 10, 10)
 Add-SheetRow -Sheet $sh4 -Bold $true -Values @('桥', '文件', '起始(s)', '结束(s)', '持续(ms)', '状态值', '含义', '当前档', '目标档')
 $sheetNo++
@@ -2635,7 +2635,7 @@ foreach ($bk in @('中桥', '后桥')) {
 }
 Close-SheetXml -Sheet $sh4
 
-# ---------------- sheet6 文件清单 ----------------
+# ---------------- sheet5 文件清单 ----------------
 $shF = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(30, 10, 13, 13, 12, 10, 10, 10)
 Add-SheetRow -Sheet $shF -Bold $true -Values @('文件', '行数', '起始(s)', '结束(s)', '时长(s)', '编码', '分隔符', '转写')
 $sheetNo++
@@ -2649,7 +2649,7 @@ foreach ($f2 in $fileInfo) {
 }
 Close-SheetXml -Sheet $shF
 
-# ---------------- sheet7 数据校验 ----------------
+# ---------------- sheet6 数据校验 ----------------
 $shX = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(6, 30, 16, 24, 60)
 Add-SheetRow -Sheet $shX -Bold $true -Values @('', '项目', '值', '', '')
 $unkTxt = ''

@@ -1051,24 +1051,24 @@ Exit-Phase
 #  四、写 xlsx
 # ============================================================================
 Enter-Phase 'WRITE'
-$pkg = New-Book -Path $OutFile -Names @('换挡事件', '后桥换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
+$pkg = New-Book -Path $OutFile -Names @('换挡事件', '切换统计', '过程时长汇总', '状态分段', '文件清单', '数据校验')
 
 # --- 事件表 ---
 $sheetNo = 1
 $crossBad = 0
+# 状态耗时列（按 StateMap 固定顺序）
+$phaseCols = @()
+foreach ($sv2 in @('7','3','5','2','20','21','10','11')) { $phaseCols += ,@($sv2, $StateMap[$sv2]) }
+
+$w = @(6, 22, 10, 13, 13, 10, 16, 9, 70)
+foreach ($pc in $phaseCols) { $w += 9 }
+$sh = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths $w
+$hdr = @('序号','文件','桥','起始(s)','结束(s)','时长(ms)','档位切换','是否失败','状态序列')
+foreach ($pc in $phaseCols) { $hdr += $pc[1] }
+Add-SheetRow -Sheet $sh -Bold $true -Values $hdr
+
+$seqE = 0
 foreach ($bk in @('中桥','后桥')) {
-    # 状态耗时列（按 StateMap 固定顺序）
-    $phaseCols = @()
-    foreach ($sv2 in @('7','3','5','2','20','21','10','11')) { $phaseCols += ,@($sv2, $StateMap[$sv2]) }
-
-    $w = @(6, 22, 13, 13, 10, 16, 9, 70)
-    foreach ($pc in $phaseCols) { $w += 9 }
-    $sh = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths $w
-    $hdr = @('序号','文件','起始(s)','结束(s)','时长(ms)','档位切换','是否失败','状态序列')
-    foreach ($pc in $phaseCols) { $hdr += $pc[1] }
-    Add-SheetRow -Sheet $sh -Bold $true -Values $hdr
-
-    $seqE = 0
     foreach ($ev in $gearEvents[$bk]) {
         $seqE++
         $dur = 0.0
@@ -1079,7 +1079,7 @@ foreach ($bk in @('中桥','后桥')) {
         # 失败/重试一列
         $fr = $(if ([int]$ev.FailCnt -gt 0 -or [int]$ev.RetryCnt -gt 0) { 'Y' } else { 'N' })
         $vals = @(
-            [int]$seqE, [string]$ev.File,
+            [int]$seqE, [string]$ev.File, [string]$bk,
             [double][math]::Round([double]$ev.T0, 6),
             $(if ($null -ne $ev.T1) { [double][math]::Round([double]$ev.T1, 6) } else { '' }),
             [double][math]::Round($dur, 1),
@@ -1094,9 +1094,9 @@ foreach ($bk in @('中桥','后桥')) {
         }
         Add-SheetRow -Sheet $sh -Bold $false -Values $vals
     }
-    Close-SheetXml -Sheet $sh
-    $sheetNo++
 }
+Close-SheetXml -Sheet $sh
+$sheetNo++
 
 # --- 切换统计 ---
 $sh3 = Open-SheetXml -Pkg $pkg -Name ('xl/worksheets/sheet' + $sheetNo + '.xml') -Widths @(20, 8, 16, 8, 14, 12)
