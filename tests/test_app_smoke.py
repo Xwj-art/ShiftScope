@@ -1,0 +1,801 @@
+"""app 层冒烟测试：QT_QPA_PLATFORM=offscreen 下运行。
+
+DataBundle 一律用 core 的 Recording/SignalMeta/SignalSeries 直接构造，不经过 ingest。
+**所有测试模拟用户操作**（勾选、改类型、选含义、选通道、折叠），不依赖任何预设。
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import importlib
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+SIGNAL_VALUES = {
+    "ETC2_TargetGear": (1.0, 2.0),
+    "ETC2_CurrentGear": (1.0, 2.0),
+    "ETC7_OutGearStatus": (0.0, 1.0),
+    "ETC7_AdjustMotorSpeed": (0.0, 1.0),
+    "ETC7_InGearStatus": (0.0, 1.0),
+}
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+def make_bundle():
+    """构造含「出现过的值」目录的 DataBundle（5 个离散信号）。"""
+    from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
+
+    t = np.arange(0.0, 2.0, 0.01, dtype=np.float64)
+    series, catalog = {}, []
+    for name, vals in SIGNAL_VALUES.items():
+        v = np.zeros_like(t)
+        for i, val in enumerate(vals):
+            v[int(len(t) * i / len(vals)) : int(len(t) * (i + 1) / len(vals))] = val
+        series[name] = SignalSeries(name, t, v, source="fake.csv")
+        catalog.append(
+            SignalMeta(
+                name=name, source="fake.csv", sample_count=len(t),
+                t_min=float(t[0]), t_max=float(t[-1]),
+                observed_values=tuple(vals),
+                value_counts=tuple((val, len(t) // len(vals)) for val in vals),
+            )
+        )
+    return DataBundle([Recording("fake.csv", "csv", tuple(catalog), series=series)])
+
+
+def _row_of(t, sig, val):
+    for r in range(t.rowCount()):
+        if t.item(r, 0).text() == sig:
+            try:
+                if float(t.item(r, 2).text()) == float(val):
+                    return r
+            except ValueError:
+                continue
+    raise AssertionError(f"no row {sig}={val}")
+
+
+def _set_kind(t, picker, sig, val, kind_tuple):
+    """模拟用户：在语义类型下拉里选 kind_tuple（同信号全部统一）。"""
+    r = _row_of(t, sig, val)
+    combo = t.cellWidget(r, 4)
+    idx = next(i for i in range(combo.count()) if combo.itemData(i) == kind_tuple)
+    combo.setCurrentIndex(idx)
+    return r
+
+
+def _annotate_standard(picker):
+    """模拟用户标注：档位信号 + 阶段信号（ETC7_OutGearStatus=摘档）。"""
+    from shiftscope.app.signal_picker import KIND_GEAR, KIND_PHASE
+
+    t = picker.values_table
+    # 阶段信号：ETC7_OutGearStatus 值 1 → 阶段 + 摘档
+    r = _set_kind(t, picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
+    lab = t.cellWidget(r, 5)
+    lab.setCurrentIndex(lab.findData("摘档"))
+    # 档位信号：先选「档位」，再选档序号 1 / 2
+    for sig in ("ETC2_TargetGear", "ETC2_CurrentGear"):
+        _set_kind(t, picker, sig, 1.0, (KIND_GEAR, False))
+    for sig, ordinal in (
+        ("ETC2_TargetGear", 1), ("ETC2_TargetGear", 2),
+        ("ETC2_CurrentGear", 1), ("ETC2_CurrentGear", 2),
+    ):
+        r = _row_of(t, sig, float(ordinal))
+        t.cellWidget(r, 6).setCurrentIndex(t.cellWidget(r, 6).findData(ordinal))
+
+
+def _wire_channel(picker):
+    """模拟用户：通道1 选当前档/目标档/状态信号。"""
+    picker.role_combo("通道1", "current_gear_signal").setCurrentIndex(
+        picker.role_combo("通道1", "current_gear_signal").findData("ETC2_CurrentGear")
+    )
+    picker.role_combo("通道1", "target_gear_signal").setCurrentIndex(
+        picker.role_combo("通道1", "target_gear_signal").findData("ETC2_TargetGear")
+    )
+    picker.state_combo("通道1").setCurrentIndex(
+        picker.state_combo("通道1").findData("ETC7_OutGearStatus")
+    )
+
+
+def test_app_main_importable():
+    module = importlib.import_module("shiftscope.app.main")
+    assert callable(module.main)
+
+
+def test_main_window_and_value_catalog(qapp):
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    assert win.windowTitle() == "ShiftScope 换挡统计"
+    win.set_bundle(make_bundle())
+    tree = win.picker.tree
+    # 多文件共用一套信号：信号只列一次，不再按文件分组
+    assert tree.topLevelItemCount() == len(SIGNAL_VALUES)
+    assert {tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())} == set(SIGNAL_VALUES)
+    win.picker.set_all_checked(True)
+    assert set(win.picker.checked_names()) == set(SIGNAL_VALUES)
+    # 出现值目录：每个信号每个值一行
+    n_rows = sum(len(v) for v in SIGNAL_VALUES.values())
+    assert win.picker.values_table.rowCount() == n_rows
+    headers = [
+        win.picker.values_table.horizontalHeaderItem(c).text()
+        for c in range(win.picker.values_table.columnCount())
+    ]
+    # 最后一列「轴」的表头文字被轴开关下拉覆盖（显示为空），其余列名固定
+    assert headers[:7] == ["信号", "角色", "值", "真实值", "语义类型", "含义", "档序号"]
+    assert headers[7] == ""
+    assert "是否失败" not in headers and "出现次数" not in headers
+    win.close()
+
+
+def test_signal_name_search_regex_and_case(qapp):
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    def visible_names():
+        return [picker.tree.topLevelItem(i).text(0)
+                for i in range(picker.tree.topLevelItemCount())
+                if not picker.tree.topLevelItem(i).isHidden()]
+
+    # 默认已勾选正则；提示文字与开关一致，不再暗示 *targetG* 是正则语法
+    assert picker.chk_regex.isChecked() is True
+    assert "正则" in picker.search_edit.placeholderText()
+    picker.chk_regex.setChecked(False)
+    assert "字面量" in picker.search_edit.placeholderText()
+    picker.chk_regex.setChecked(True)
+    # 输入 etc2（正则，忽略大小写）应命中两个信号
+    picker.search_edit.setText("etc2")
+    assert set(visible_names()) == {"ETC2_TargetGear", "ETC2_CurrentGear"}
+    # 区分大小写
+    picker.chk_case.setChecked(True)
+    assert visible_names() == []
+    picker.chk_case.setChecked(False)
+    # 正则：以 ETC7 开头，且含 Gear
+    picker.search_edit.setText("^ETC7.*Gear")
+    assert set(visible_names()) == {"ETC7_OutGearStatus", "ETC7_InGearStatus"}
+    # 非法正则 → 回退字面量/glob，不崩
+    picker.search_edit.setText("[")
+    assert picker.tree.topLevelItemCount() == len(SIGNAL_VALUES)
+    picker.search_edit.setText("")
+    assert len(visible_names()) == len(SIGNAL_VALUES)
+    win.close()
+
+
+def test_user_annotate_and_build_config(qapp):
+    """模拟用户标注：阶段=摘档、档位序号 1/2、通道选信号 → build_config 通过。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    _annotate_standard(picker)
+    _wire_channel(picker)
+    cfg = win.build_config()  # validate 通过
+    defs = {(v.signal, v.value): v for v in cfg.values}
+    assert defs[("ETC7_OutGearStatus", 1.0)].label == "摘档"
+    assert defs[("ETC2_TargetGear", 2.0)].label == "2档"
+    assert defs[("ETC2_TargetGear", 2.0)].ordinal == 2
+    ch = cfg.channels[0]
+    assert ch.current_gear_signal == "ETC2_CurrentGear"
+    assert ch.target_gear_signal == "ETC2_TargetGear"
+    assert ch.state_signal == "ETC7_OutGearStatus"
+    win.close()
+
+
+def test_phase_label_six_options_and_change(qapp):
+    """阶段含义只能从 6 项里选（降扭/摘档/调速/进档/升扭/其他）。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.app.signal_picker import KIND_PHASE
+    from shiftscope.engine.stats import event_columns
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    t = picker.values_table
+    r = _set_kind(t, picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
+    lab = t.cellWidget(r, 5)
+    items = [lab.itemText(i) for i in range(lab.count())]
+    assert items == ["降扭", "摘档", "调速", "进档", "升扭", "其他"]
+    # 用户改选「升扭」→ 输出列跟着变
+    lab.setCurrentIndex(lab.findData("升扭"))
+    _wire_channel(picker)
+    cfg = win.build_config()
+    assert any(v.label == "升扭" for v in cfg.values)
+    assert "升扭(ms)" in event_columns(cfg)
+    assert "摘档(ms)" not in event_columns(cfg)
+    win.close()
+
+
+def test_kind_choices_and_signal_wide_link(qapp):
+    """语义四档（默认未标注）；改一个值的类型 → 同信号所有值统一。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.app.signal_picker import KIND_PHASE, KIND_IGNORE, KIND_UNLABELLED
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    t = picker.values_table
+
+    r = _row_of(t, "ETC2_TargetGear", 1.0)
+    combo = t.cellWidget(r, 4)
+    texts = [combo.itemText(i) for i in range(combo.count())]
+    assert texts == ["未标注", "档位", "阶段", "其他"]
+
+    # 改一个值的类型 → 同信号所有值统一为阶段
+    idx = next(i for i in range(combo.count()) if combo.itemData(i) == (KIND_PHASE, False))
+    combo.setCurrentIndex(idx)
+    r2 = _row_of(t, "ETC2_TargetGear", 2.0)
+    assert picker._effective_kind(r) == KIND_PHASE
+    assert picker._effective_kind(r2) == KIND_PHASE
+    assert t.item(r, 6).text() == "/"  # 阶段无档序号
+    assert picker._effective_kind(_row_of(t, "ETC2_CurrentGear", 1.0)) == KIND_UNLABELLED
+
+    # 改为其他：内部映射 ignore
+    combo2 = t.cellWidget(r, 4)
+    iidx = next(i for i in range(combo2.count()) if combo2.itemData(i) == (KIND_IGNORE, False))
+    combo2.setCurrentIndex(iidx)
+    assert picker._effective_kind(r2) == KIND_IGNORE
+    win.close()
+
+
+def test_collapse_sections(qapp):
+    """模拟用户点击折叠按钮：内容隐藏、按钮变 ▸；再点恢复。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    for sec in (picker._top_sec, picker._mid_sec, picker._bot_sec):
+        assert not sec.content.isHidden()
+        sec.toggle_btn.click()
+        assert sec.content.isHidden()
+        assert sec.toggle_btn.text() == "▸"
+        sec.toggle_btn.click()
+        assert not sec.content.isHidden()
+        assert sec.toggle_btn.text() == "▾"
+    win.close()
+
+
+def test_full_flow_with_fakes(qapp, monkeypatch, tmp_path):
+    from shiftscope.core import AnalysisResult, StatTable, ValidationIssue
+
+    result = AnalysisResult(
+        events=[], segments=[],
+        stat_tables=[
+            StatTable("分段统计", ["信号", "含义"], [["S", "1档"], ["S", "2档"]]),
+            StatTable("换挡事件", ["档位切换"], [["1档→2档"]]),
+        ],
+        issues=[ValidationIssue("TEST_ISSUE", "INFO", "测试提示", {"file": "fake.csv"})],
+    )
+    progress_calls: list[tuple[str, float]] = []
+
+    fake_engine = types.ModuleType("shiftscope.engine")
+
+    class DefaultEngine:
+        def analyze(self, bundle, config, progress=None):
+            if progress is not None:
+                progress("分段", 0.5)
+                progress("统计", 1.0)
+                progress_calls.append(("分段", 0.5))
+            return result
+
+    fake_engine.DefaultEngine = DefaultEngine
+    fake_ingest = types.ModuleType("shiftscope.ingest")
+    def fake_open_many(paths, dbc_paths=None, progress=None):
+        if progress is not None:
+            progress("加载 1/1", 0.5)
+            progress("加载 1/1", 1.0)
+        return make_bundle()
+
+    fake_ingest.open_many = fake_open_many
+    fake_ingest.open_any = lambda path, dbc_paths=None: make_bundle()
+    fake_ingest.supported_extensions = lambda: ["*.csv"]
+
+    exported: list[str] = []
+    fake_report = types.ModuleType("shiftscope.report")
+
+    class XlsxExporter:
+        def export(self, res, path):
+            exported.append(str(path))
+
+    fake_report.XlsxExporter = XlsxExporter
+    monkeypatch.setitem(sys.modules, "shiftscope.engine", fake_engine)
+    monkeypatch.setitem(sys.modules, "shiftscope.ingest", fake_ingest)
+    monkeypatch.setitem(sys.modules, "shiftscope.report", fake_report)
+
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.open_files(["fake.csv"])
+    win.wait_for_workers()
+    assert win.picker.tree.topLevelItemCount() == len(SIGNAL_VALUES)
+    assert win._open_progress.value() == 100
+    assert win._open_progress.isHidden()
+    # 模拟用户完成标注 + 通道接线
+    win.picker.set_all_checked(True)
+    _annotate_standard(win.picker)
+    _wire_channel(win.picker)
+    # 本合成数据里状态信号的 0 值刻意不标注，模拟用户确认忽略预检后继续
+    win._force_run.setChecked(True)
+    win.start_analysis()
+    win.wait_for_workers()
+    assert progress_calls
+    assert win.preview_tabs.count() == 2
+    assert any("TEST_ISSUE" in win._issues_list.item(i).text()
+               for i in range(win._issues_list.count()))
+    first = win.preview_tabs.widget(0)
+    assert first.rowCount() == 2 and first.columnCount() == 2
+    out = tmp_path / "out.xlsx"
+    win.export_result(str(out))
+    win.wait_for_workers()
+    assert exported == [str(out)]
+    win.close()
+
+
+def make_bundle_with_continuous():
+    """在离散信号基础上加一个连续量信号 Temp（300 个不同值 → is_continuous）。"""
+    from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
+
+    b = make_bundle()
+    rec = b.recordings[0]
+    t = np.arange(0.0, 2.0, 0.01, dtype=np.float64)
+    v = np.linspace(20.0, 80.0, len(t))  # 连续变化
+    series = dict(rec._cache)
+    series["Temp"] = SignalSeries("Temp", t, v, unit="℃", source="fake.csv")
+    catalog = list(rec.catalog) + [
+        SignalMeta(
+            name="Temp", unit="℃", source="fake.csv", sample_count=len(t),
+            t_min=float(t[0]), t_max=float(t[-1]),
+            observed_values=tuple(float(x) for x in v[:200]),
+            is_continuous=True,
+        )
+    ]
+    return DataBundle([Recording("fake.csv", "csv", tuple(catalog), series=series)])
+
+
+def test_continuous_signal_single_row_with_label(qapp):
+    """连续量信号只一行，含义可手填（如 温度）。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.app.signal_picker import _CONTINUOUS_HINT
+
+    win = MainWindow()
+    win.set_bundle(make_bundle_with_continuous())
+    picker = win.picker
+    picker.set_all_checked(True)
+    t = picker.values_table
+    rows = [r for r in range(t.rowCount()) if t.item(r, 0).text() == "Temp"]
+    assert len(rows) == 1
+    r = rows[0]
+    assert t.item(r, 2).text() == _CONTINUOUS_HINT
+    # 语义类型被禁用（固定其他）
+    assert not t.cellWidget(r, 4).isEnabled()
+    # 含义可填
+    item = t.item(r, 5)
+    assert item.flags() & item.flags().ItemIsEditable
+    item.setText("温度")
+    labels = picker.build_signal_labels()
+    assert labels.get("Temp") == "温度"
+    win.close()
+
+
+def test_channel_state_single_and_other_signals(qapp):
+    """换挡状态信号单选（combo），其他信号多选（list）。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle_with_continuous())
+    picker = win.picker
+    picker.set_all_checked(True)
+    # 状态信号是 QComboBox（单选）
+    from PySide6.QtWidgets import QComboBox
+    assert isinstance(picker.state_combo("通道1"), QComboBox)
+    picker.state_combo("通道1").setCurrentIndex(
+        picker.state_combo("通道1").findData("ETC7_OutGearStatus")
+    )
+    # 其他信号列表勾选 Temp
+    lst = picker.other_list("通道1")
+    for i in range(lst.count()):
+        if lst.item(i).text() == "Temp":
+            lst.item(i).setCheckState(lst.item(i).checkState().Checked)
+    picker.role_combo("通道1", "current_gear_signal").setCurrentIndex(
+        picker.role_combo("通道1", "current_gear_signal").findData("ETC2_CurrentGear")
+    )
+    picker.role_combo("通道1", "target_gear_signal").setCurrentIndex(
+        picker.role_combo("通道1", "target_gear_signal").findData("ETC2_TargetGear")
+    )
+    ch = picker.build_channels()[0]
+    assert ch.state_signal == "ETC7_OutGearStatus"
+    assert ch.other_signals == ["Temp"]
+    win.close()
+
+
+def test_abnormal_table_channel_signal_phase(qapp):
+    """异常口径：通道 → 信号 → 含义 → 阈值，阈值控件常驻可见。"""
+    from PySide6.QtWidgets import QDoubleSpinBox
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import abnormal_key
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    _annotate_standard(picker)
+    _wire_channel(picker)
+    win._add_abnormal_row()
+    tbl = win._abnormal_table
+    assert tbl.columnCount() == 4
+    assert tbl.cellWidget(0, 0).currentText() == "通道1"
+    assert isinstance(tbl.cellWidget(0, 3), QDoubleSpinBox)
+    assert tbl.cellWidget(0, 3).isVisible() or tbl.cellWidget(0, 3).value() == 500.0
+    sig = tbl.cellWidget(0, 1)
+    assert "ETC7_OutGearStatus" in [sig.itemText(i) for i in range(sig.count())]
+    sig.setCurrentIndex(sig.findData("ETC7_OutGearStatus"))
+    ph = tbl.cellWidget(0, 2)
+    assert "摘档" in [ph.itemText(i) for i in range(ph.count())]
+    ph.setCurrentIndex(ph.findData("摘档"))
+    tbl.cellWidget(0, 3).setValue(500.0)
+    cfg = win.build_config()
+    assert cfg.channels[0].abnormal_thresholds_ms == {"摘档": 500.0}
+    assert cfg.channels[0].abnormal_signal_thresholds == {
+        abnormal_key("ETC7_OutGearStatus", "摘档"): 500.0
+    }
+    win.close()
+
+
+def test_signals_shared_across_files_and_file_checkbox(qapp):
+    """多个文件共用一套标注；文件列表可逐个/全部取消，信号只列一次。"""
+    from shiftscope.core import DataBundle, Recording
+    from shiftscope.app.main_window import MainWindow
+
+    b = make_bundle()
+    rec = b.recordings[0]
+    rec2 = Recording("second.csv", "csv", rec.catalog, series=dict(rec._cache))
+    bundle = DataBundle([rec, rec2])
+
+    win = MainWindow()
+    win.set_bundle(bundle)
+    tree = win.picker.tree
+    assert tree.topLevelItemCount() == len(SIGNAL_VALUES)
+    assert tree.topLevelItem(0).text(4) == "2"  # 文件数
+    win.picker.set_all_checked(True)
+    assert len(win.picker.checked_names()) == len(SIGNAL_VALUES)
+    assert win.picker.values_table.rowCount() == sum(len(v) for v in SIGNAL_VALUES.values())
+
+    # 文件勾选：逐个取消 → 清空 → 全选
+    assert win._file_list.count() == 0  # set_bundle 直接调用，文件列表为空
+    win._on_loaded(bundle)
+    assert win._file_list.count() == 2
+    win._file_list.item(0).setCheckState(win._file_list.item(0).checkState().Unchecked)
+    assert win.selected_paths() == ["second.csv"]
+    win._set_all_files_checked(False)
+    assert win.selected_paths() == []
+    win._set_all_files_checked(True)
+    assert win.selected_paths() == ["fake.csv", "second.csv"]
+    win.close()
+
+
+def test_value_catalog_uses_all_files_values(qapp):
+    """重新加载更多文件后，同名信号的出现值目录应显示所有文件的值并集。"""
+    import numpy as np
+    from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
+    from shiftscope.app.main_window import MainWindow
+
+    t = np.arange(0.0, 1.0, 0.1)
+    def rec(path, vals):
+        s = SignalSeries("S", t + (0.0 if path == "a.csv" else 10.0), vals, source=path)
+        meta = SignalMeta(
+            "S", source=path, sample_count=len(t), t_min=float(s.t[0]),
+            t_max=float(s.t[-1]), observed_values=tuple(sorted(set(vals))),
+            value_counts=tuple((v, int(np.sum(vals == v))) for v in sorted(set(vals))),
+        )
+        return Recording(path, "csv", [meta], series={"S": s})
+
+    win = MainWindow()
+    win.set_bundle(DataBundle([rec("a.csv", np.array([0., 0., 1., 1., 1.] * 2))]))
+    win.picker.set_all_checked(True)
+    assert win.picker.values_table.rowCount() == 2
+
+    # 用户重新加载更多文件：第二个文件多了 2、3 两个值
+    win.set_bundle(DataBundle([
+        rec("a.csv", np.array([0., 0., 1., 1., 1.] * 2)),
+        rec("b.csv", np.array([1., 2., 2., 3., 3.] * 2)),
+    ]))
+    assert win.picker.checked_names() == ["S"]
+    rows = win.picker.values_table.rowCount()
+    assert rows == 4, [win.picker.values_table.item(r, 2).text() for r in range(rows)]
+    assert {win.picker.values_table.item(r, 2).text() for r in range(rows)} == {"0", "1", "2", "3"}
+    win.close()
+
+
+def test_all_sections_collapsed_stack_at_top(qapp):
+    """三个区块全部折叠后标题条贴顶紧凑排列，不再漂在空白区。"""
+    from shiftscope.app.signal_picker import SignalPickerPanel
+
+    picker = SignalPickerPanel()
+    picker.resize(1200, 700)
+    picker.show()
+    qapp.processEvents()
+    sections = (picker._top_sec, picker._mid_sec, picker._bot_sec)
+    for sec in sections:
+        sec.toggle_btn.click()
+    qapp.processEvents()
+    qapp.processEvents()
+    for sec in sections:
+        assert sec.isHidden() is False
+        assert sec.content.isHidden()
+        assert sec.height() <= 50
+    tops = [sec.geometry().top() for sec in sections]
+    assert tops == sorted(tops)
+    assert tops[0] == 0
+    # 分隔条本身也必须贴顶，不能被布局垂直居中到页面中部
+    assert picker._split.geometry().top() == 0
+    picker.close()
+
+
+def test_viz_panel_consumes_current_result(qapp):
+    """可视化页直接接收分析结果中的「换挡事件」表，无需导出 xlsx。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import AnalysisResult, StatTable
+
+    win = MainWindow()
+    table = StatTable(
+        name="换挡事件",
+        columns=["序号", "通道", "文件", "档位切换", "2轴摘档(ms)", "2轴进档(ms)"],
+        rows=[
+            [1, "中桥", "a.dat", "1档→2档", 120.0, 200.0],
+            [2, "中桥", "a.dat", "2档→1档", 130.0, None],
+        ],
+    )
+    win.viz.set_result(AnalysisResult(events=[], segments=[], stat_tables=[table], issues=[]))
+    sd = win.viz._sheet_data
+    assert sd is not None and len(sd.events) == 2
+    assert {t.label for t in sd.shift_types} == {"1→2", "2→1"}
+    assert {c.label for c in sd.columns} == {"2轴摘档", "2轴进档"}
+    assert len(win.viz.plot.events) == 2
+    win.close()
+
+
+def test_phase_default_is_unlabelled_and_preflight_warns(qapp):
+    """选「阶段」不会自动填「降扭」；运行前预检会列出未选含义。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.app.signal_picker import KIND_PHASE
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    win.picker.set_all_checked(True)
+    t = win.picker.values_table
+    r = _set_kind(t, win.picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
+    _wire_channel(win.picker)
+    label = t.cellWidget(r, 5)
+    assert label.currentIndex() == -1
+    assert all(
+        v.kind != KIND_PHASE
+        for v in win.picker.build_values()
+        if v.signal == "ETC7_OutGearStatus"
+    )
+    assert any("阶段值还没选含义" in x for x in win.picker.annotation_issues())
+    win.close()
+
+
+def test_continuous_signal_threshold_disabled(qapp):
+    """连续量信号没有离散阶段，异常口径行的含义/阈值必须禁用且不回读。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle_with_continuous())
+    picker = win.picker
+    picker.set_all_checked(True)
+    _annotate_standard(picker)
+    _wire_channel(picker)
+    t = picker.values_table
+    r = [i for i in range(t.rowCount()) if t.item(i, 0).text() == "Temp"][0]
+    t.item(r, 5).setText("温度")
+    lst = picker.other_list("通道1")
+    for i in range(lst.count()):
+        if lst.item(i).text() == "Temp":
+            lst.item(i).setCheckState(lst.item(i).checkState().Checked)
+
+    win._add_abnormal_row()
+    sig = win._abnormal_table.cellWidget(0, 1)
+    sig.setCurrentIndex(sig.findData("Temp"))
+    ph = win._abnormal_table.cellWidget(0, 2)
+    spin = win._abnormal_table.cellWidget(0, 3)
+    assert not ph.isEnabled()
+    assert not spin.isEnabled()
+    assert win._abnormal_from_table() == {}
+    win.close()
+
+
+def test_load_button_only_loads_checked_files(qapp):
+    """点击「加载文件」只加载当前勾选文件；取消勾选的保留在列表但不加载。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import DataBundle, Recording
+
+    win = MainWindow()
+    called = []
+    win.open_files = lambda paths, *, update_master=True: called.append(
+        (list(paths), update_master)
+    )
+    win._paths = ["a.csv", "b.csv"]
+    win._sync_file_list()
+    win._file_list.item(1).setCheckState(win._file_list.item(1).checkState().Unchecked)
+    win._load_checked_files()
+    assert called == [(["a.csv"], False)]
+
+    # 加载完成不能把列表重置成“只剩已加载文件”，也不能把取消勾选改回勾选
+    b = make_bundle()
+    rec = b.recordings[0]
+    rec_a = Recording("a.csv", "csv", rec.catalog, series=dict(rec._cache))
+    win._on_loaded(DataBundle([rec_a]))
+    assert win._file_list.count() == 2
+    assert win._file_list.item(1).checkState() == win._file_list.item(1).checkState().Unchecked
+    assert win._loaded_paths == {"a.csv"}
+    win.close()
+
+
+def test_lazy_signal_meta_loaded_only_when_checked(qapp):
+    """惰性数据源：打开时不读采样，勾选信号后才加载并回填出现值。"""
+    from dataclasses import replace
+
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
+
+    calls = []
+    meta = SignalMeta(
+        name="LazySignal", sample_count=3, t_min=0.0, t_max=2.0,
+        observed_values=(), value_counts=(),
+    )
+    holder = {}
+
+    def loader(name):
+        calls.append(name)
+        s = SignalSeries(name, [0.0, 1.0, 2.0], [1.0, 2.0, 2.0])
+        holder["rec"].update_meta(replace(
+            meta, observed_values=(1.0, 2.0), value_counts=((1.0, 1), (2.0, 2)),
+        ))
+        return s
+
+    rec = Recording("lazy.mf4", "mf4", [meta], loader=loader)
+    holder["rec"] = rec
+    win = MainWindow()
+    win.set_bundle(DataBundle([rec]))
+    assert calls == []  # 仅打开不触发采样读取
+    win.picker.set_all_checked(True)
+    assert calls == ["LazySignal"]
+    assert win.picker.values_table.rowCount() == 2
+    win.close()
+
+
+def test_config_export_import_roundtrip(qapp, tmp_path):
+    """用户主动导出/导入配置：值语义、通道角色、阈值完整往返。"""
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import abnormal_key
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    win.picker.set_all_checked(True)
+    _annotate_standard(win.picker)
+    _wire_channel(win.picker)
+    win._add_abnormal_row()
+    tbl = win._abnormal_table
+    sig = tbl.cellWidget(0, 1)
+    sig.setCurrentIndex(sig.findData("ETC7_OutGearStatus"))
+    ph = tbl.cellWidget(0, 2)
+    ph.setCurrentIndex(ph.findData("摘档"))
+    tbl.cellWidget(0, 3).setValue(321.0)
+    win._spins["glitch_ms"].setValue(7.5)
+    cfg = win.build_config()
+
+    path = tmp_path / "user_config.json"
+    MainWindow._write_config_file(path, cfg)
+    saved = tmp_path / "saved_config.json"
+    win._saved_config_path = lambda: saved
+    win._on_save_config()
+    assert saved.exists()
+
+    win2 = MainWindow()
+    win2.set_bundle(make_bundle())
+    assert win2.import_config_file(path) is True
+    cfg2 = win2.build_config()
+    assert cfg2.channels[0].state_signal == "ETC7_OutGearStatus"
+    assert cfg2.channels[0].current_gear_signal == "ETC2_CurrentGear"
+    assert cfg2.channels[0].target_gear_signal == "ETC2_TargetGear"
+    assert cfg2.channels[0].abnormal_signal_thresholds == {
+        abnormal_key("ETC7_OutGearStatus", "摘档"): 321.0
+    }
+    assert cfg2.glitch_ms == 7.5
+    a = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg.values}
+    b = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg2.values}
+    assert a == b
+    win.close()
+    win2.close()
+
+
+def test_viz_stats_cards_status_and_distinct_colors(qapp):
+    """统计条改成卡片；选中游标状态栏不被鼠标悬停坐标污染；不同信号颜色不同。"""
+    import pandas as pd
+    from PySide6.QtWidgets import QLabel
+
+    from shiftscope.viz.controls import HLineStatsBar
+    from shiftscope.viz.data import ColStat, parse_sheet
+    from shiftscope.viz.plot import ScatterPlot
+
+    bar = HLineStatsBar()
+    bar.update_stats([ColStat("2轴摘档", "#4C8DF6", 120.0, 1, 2)], 350.0, 50.0, False)
+    texts = [lbl.text() for lbl in bar.findChildren(QLabel)]
+    assert any("均值 120 ms" in t for t in texts)
+    assert any(">上界 1 个" in t and "<下界 2 个" in t for t in texts)
+
+    df = pd.DataFrame({
+        "序号": [35],
+        "文件": ["a.dat"],
+        "档位切换": ["1档→2档"],
+        "2轴摘档(ms)": [130.2],
+    })
+    sd = parse_sheet("换挡事件", df)
+    plot = ScatterPlot()
+    plot.resize(800, 500)
+    plot.update_data(sd.events, sd.columns, sd.shift_types, {})
+    assert plot.x_range[0] >= 1.0
+    got: list[str] = []
+    plot.statusChanged.connect(got.append)
+    plot.cursor_selected = True
+    plot._emit_status("悬停 序号 128.6 · 时间 111.7 ms")
+    assert got and "已选 序号 35" in got[-1]
+    assert "128.6" not in got[-1]
+
+    df8 = pd.DataFrame({
+        "序号": [1],
+        "档位切换": ["1档→2档"],
+        **{f"2轴{k}(ms)": [100.0] for k in ("摘档", "调速", "进档", "降扭")},
+        **{f"4轴{k}(ms)": [100.0] for k in ("摘档", "调速", "进档", "降扭")},
+    })
+    sd8 = parse_sheet("换挡事件", df8)
+    assert len({c.color for c in sd8.columns}) == len(sd8.columns) == 8
+
+
+def test_viz_filters_non_time_columns_and_integer_ticks(qapp):
+    """可视化时间列排除「时长/未归属」；X 轴刻度只为整数序号。"""
+    import pandas as pd
+
+    from shiftscope.viz.data import parse_sheet
+    from shiftscope.viz.plot import nice_int_step
+
+    df = pd.DataFrame({
+        "序号": [1, 2],
+        "文件": ["a.dat", "a.dat"],
+        "档位切换": ["1档→2档", "2档→1档"],
+        "时长(ms)": [500.0, 600.0],
+        "未归属(ms)": [10.0, 20.0],
+        "异常项": [0.0, 0.0],
+        "2轴摘档(ms)": [120.0, 130.0],
+        "2轴进档(ms)": [200.0, None],
+    })
+    sd = parse_sheet("换挡事件", df)
+    assert {c.label for c in sd.columns} == {"2轴摘档", "2轴进档"}
+    for span in (1, 3, 7, 10, 25, 100):
+        step = nice_int_step(span, 8)
+        assert isinstance(step, int) and step >= 1
+        assert [int(round(i * step)) for i in range(4)] == sorted(
+            set(int(round(i * step)) for i in range(4))
+        )

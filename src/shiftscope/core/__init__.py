@@ -1,0 +1,83 @@
+"""shiftscope.core —— 契约层。只依赖标准库 + numpy，不依赖任何上层。"""
+
+from .config import (
+    ALL_KINDS,
+    KIND_GEAR,
+    KIND_IDLE,
+    KIND_IGNORE,
+    KIND_PHASE,
+    KIND_UNLABELLED,
+    PHASE_LABELS,
+    UNLABELLED,
+    ChannelConfig,
+    EngineConfig,
+    ValueDef,
+    abnormal_key,
+    kind_cn,
+)
+from .errors import (
+    ConfigError,
+    EngineError,
+    ExportError,
+    FormatNotRecognizedError,
+    ShiftScopeError,
+    UnknownSignalError,
+)
+from .events import (
+    AnalysisResult,
+    PhaseSegment,
+    ShiftEvent,
+    StatTable,
+    ValidationIssue,
+)
+from .models import (
+    MAX_OBSERVED_VALUES,
+    DataBundle,
+    Recording,
+    SignalMeta,
+    SignalSeries,
+    merge_signal_metas,
+)
+from .protocols import AnalysisEngine, DataSourcePlugin, Exporter, ProgressCB
+from .values import Value, format_value, norm_value, value_key
+
+__all__ = [
+    "ALL_KINDS",
+    "AnalysisEngine",
+    "AnalysisResult",
+    "ChannelConfig",
+    "ConfigError",
+    "DataBundle",
+    "DataSourcePlugin",
+    "EngineConfig",
+    "EngineError",
+    "Exporter",
+    "ExportError",
+    "FormatNotRecognizedError",
+    "KIND_GEAR",
+    "KIND_IDLE",
+    "KIND_IGNORE",
+    "KIND_PHASE",
+    "KIND_UNLABELLED",
+    "PHASE_LABELS",
+    "MAX_OBSERVED_VALUES",
+    "PhaseSegment",
+    "ProgressCB",
+    "Recording",
+    "ShiftEvent",
+    "ShiftScopeError",
+    "SignalMeta",
+    "SignalSeries",
+    "StatTable",
+    "UNLABELLED",
+    "UnknownSignalError",
+    "ValidationIssue",
+    "ValueDef",
+    "Value",
+    "abnormal_key",
+    "format_value",
+    "kind_cn",
+    "merge_signal_metas",
+    "norm_value",
+    "value_key",
+]

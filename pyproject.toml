@@ -1,0 +1,10 @@
+[project]
+name = "shiftscope-suite"
+version = "0.1.0"
+description = "换挡统计整合版：原始数据文件 -> 信号勾选 -> 换挡事件统计 -> xlsx"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+addopts = "-q"

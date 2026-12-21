@@ -1,0 +1,378 @@
+"""engine.assembler —— 统一事件组装（契约 §5.2/§5.3/§5.4）。
+
+**没有版本/模式分支**：所有输入（目标档、当前档、状态信号）都是可选的，
+一条规则链按数据实际形态自然退化：
+
+起点 = 目标档序号变化点 ∪ 阶段段组起点（相距 < event_gap_s 合并）
+终点 = min(下一事件起点, max(阶段组末段 t1, 当前档追上目标档时刻, 起点))
+阶段归属 = 段中点落入相邻事件边界的中点窗口
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from shiftscope.core import (
+    KIND_PHASE,
+    PHASE_LABELS,
+    abnormal_key,
+    ChannelConfig,
+    EngineConfig,
+    PhaseSegment,
+    ShiftEvent,
+    ValidationIssue,
+    Value,
+    format_value,
+    norm_value,
+    value_key,
+)
+
+from .resolver import Resolver
+
+_EPS = 1e-9
+
+
+def _phase_groups(segs: list[PhaseSegment], gap: float) -> list[list[PhaseSegment]]:
+    """阶段段按间隔 ≤ gap 分组（Tep 脉冲分组语义的通用化）。"""
+    ordered = sorted([s for s in segs if s.kind == KIND_PHASE], key=lambda s: (s.t0, s.t1))
+    groups: list[list[PhaseSegment]] = []
+    cur: list[PhaseSegment] = []
+    for s in ordered:
+        if cur and s.t0 - max(x.t1 for x in cur) > gap + _EPS:
+            groups.append(cur)
+            cur = []
+        cur.append(s)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _target_changes(target, resolver: Resolver) -> list[tuple[float, int | None, str]]:
+    if target is None:
+        return []
+    vals = [norm_value(v) for v in target.v]  # 数值或字符串枚举
+    ords = [resolver.gear_ordinal(target.name, v) for v in vals]
+    out: list[tuple[float, int | None, str]] = []
+    for i in range(1, len(ords)):
+        if ords[i] != ords[i - 1]:
+            out.append((float(target.t[i]), ords[i], resolver.gear_label(target.name, vals[i])))
+    return out
+
+
+def _current_ords(current, resolver: Resolver) -> tuple[np.ndarray, list[int | None]]:
+    if current is None:
+        return np.array([], dtype=np.float64), []
+    vals = [norm_value(v) for v in current.v]
+    return current.t, [resolver.gear_ordinal(current.name, v) for v in vals]
+
+
+def assemble_events(
+    file: str,
+    ch: ChannelConfig,
+    cfg: EngineConfig,
+    resolver: Resolver,
+    issues: list[ValidationIssue],
+    segs: list[PhaseSegment],
+    series: dict[str, object],
+    file_start: float,
+    file_end: float,
+) -> list[ShiftEvent]:
+    """统一算法链：候选起点 → 终点 → 事件对象（阶段归属在 finalize_events）。"""
+    target = series.get(ch.target_gear_signal) if ch.target_gear_signal else None
+    current = series.get(ch.current_gear_signal) if ch.current_gear_signal else None
+    changes = _target_changes(target, resolver)
+    ct, c_ords = _current_ords(current, resolver)
+    groups = _phase_groups(segs, cfg.event_gap_s)
+
+    # ---- 候选起点合并 ----
+    # 目标档变化点彼此不合并（密集换挡要各自成事件）；
+    # 阶段段组起点若邻近某个目标档变化点，则并入该变化点（取更早者）。
+    change_times = [c[0] for c in changes]
+    starts_set: set[float] = {round(t, 9) for t in change_times}
+    for g in groups:
+        near = [t for t in change_times if abs(g[0].t0 - t) <= cfg.event_gap_s + _EPS]
+        starts_set.add(round(min(near), 9) if near else round(g[0].t0, 9))
+    starts = sorted(starts_set)
+
+    events: list[ShiftEvent] = []
+    prev_to: str | None = None
+    for k, s in enumerate(starts):
+        next_start = starts[k + 1] if k + 1 < len(starts) else None
+        cap = next_start if next_start is not None else file_end
+
+        # ---- to / from ----
+        to_ord: int | None = None
+        to_label = "未标注"
+        for tc, oc, lc in changes:
+            if tc <= s + _EPS:
+                to_ord, to_label = oc, lc
+        if to_ord is None and target is not None:
+            tv = target.value_at(s)  # value_at 已返回归一值（数值或字符串）
+            to_ord = resolver.gear_ordinal(target.name, tv)
+            to_label = resolver.gear_label(target.name, tv)
+
+        if current is not None:
+            cv = current.value_at(s)
+            from_ord = resolver.gear_ordinal(current.name, cv)
+            from_label = resolver.gear_label(current.name, cv)
+        else:
+            from_ord = None
+            from_label = prev_to or "未标注"
+
+        if to_ord is not None and from_ord is not None and to_ord == from_ord:
+            issues.append(
+                ValidationIssue(
+                    "DISCARDED_GEAR_JUMP", "WARN",
+                    f"t={s:.3f}s 候选事件起终点同档（{from_label}），未形成事件",
+                    {"file": file, "channel": ch.name, "t": s},
+                )
+            )
+            continue
+
+        # ---- 终点规则链 ----
+        group = next(
+            (g for g in groups if g[0].t0 >= s - cfg.event_gap_s - _EPS and g[0].t0 < cap - _EPS),
+            None,
+        )
+        phase_end = max(x.t1 for x in group) if group else None
+        gear_end: float | None = None
+        if to_ord is not None and ct.size:
+            for i, tcv in enumerate(ct):
+                if tcv < s - _EPS:
+                    continue
+                if tcv >= cap - _EPS:
+                    break
+                if c_ords[i] == to_ord:
+                    gear_end = float(tcv)
+                    break
+
+        if phase_end is None and gear_end is None:
+            end = cap  # 无任何收尾依据 → 延伸到边界，标未完成
+        else:
+            end = min(cap, max(s, phase_end or s, gear_end or s))
+        done = (phase_end is not None or gear_end is not None) and end < cap - _EPS
+        if not done and phase_end is None and gear_end is None:
+            issues.append(
+                ValidationIssue(
+                    "UNCLOSED_EVENT", "WARN", "事件无阶段段且档位未追上，按文件边界收尾",
+                    {"file": file, "channel": ch.name, "t0": s},
+                )
+            )
+        elif next_start is not None and end >= next_start - _EPS:
+            done = False
+
+        events.append(
+            ShiftEvent(
+                index=len(events) + 1,
+                channel=ch.name,
+                file=file,
+                t0=s,
+                t1=end,
+                from_gear=from_label,
+                to_gear=to_label,
+                done=done,
+            )
+        )
+        prev_to = to_label
+    return events
+
+
+def _assign_phases(
+    events: list[ShiftEvent],
+    segs: list[PhaseSegment],
+    cfg: EngineConfig,
+    file_start: float,
+    file_end: float,
+) -> None:
+    """阶段归属（中点窗口）+ 事件窗口重写；不产生 issues。"""
+    phase_segs = [s for s in segs if s.kind == KIND_PHASE]
+    for k, ev in enumerate(events):
+        prev_t1 = events[k - 1].t1 if k > 0 else file_start
+        next_t0 = events[k + 1].t0 if k + 1 < len(events) else file_end
+        w0 = max((prev_t1 + ev.t0) / 2.0, ev.t0 - cfg.event_gap_s)
+        w1 = min((ev.t1 + next_t0) / 2.0, ev.t1 + cfg.event_gap_s)
+        assigned = sorted(
+            (s for s in phase_segs if w0 - _EPS <= (s.t0 + s.t1) / 2.0 < w1 - _EPS),
+            key=lambda s: (s.t0, s.t1),
+        )
+        # 「其他」不是换挡阶段（例如换挡结束后长时间回到 0 的静置段），
+        # 不参与事件时间口径，也不进入状态序列。
+        ev.phases = [s for s in assigned if s.label != PHASE_LABELS[-1]]
+        if ev.phases:
+            # 事件窗口严格取归属阶段的首尾：降扭起点 → 进档终点。
+            ev.t0 = min(s.t0 for s in ev.phases)
+            ev.t1 = max(s.t1 for s in ev.phases)
+            ev.done = True
+
+
+def _decorate_events(
+    events: list[ShiftEvent],
+    segs: list[PhaseSegment],
+    cfg: EngineConfig,
+    issues: list[ValidationIssue],
+    file_start: float,
+    file_end: float,
+) -> None:
+    """失败/重复/异常/校验；issues 可传空列表以便重算时忽略重复告警。"""
+    phase_segs = [s for s in segs if s.kind == KIND_PHASE]
+    ch_map = {c.name: c for c in cfg.channels}
+    for ev in events:
+        ev.failed = False
+        ev.failure_reasons = []
+        ev.repeated = False
+        ev.repeated_detail = ""
+        ev.abnormal = []
+        # 失败（raw_value 可为数值或字符串枚举）
+        counts: dict[tuple[str, tuple[str, Value]], int] = {}
+        display: dict[tuple[str, tuple[str, Value]], str] = {}
+        for s in ev.phases:
+            if s.is_failure:
+                vk = value_key(s.raw_value if s.raw_value is not None else 0)
+                key = (s.label, vk)
+                counts[key] = counts.get(key, 0) + 1
+                display[key] = format_value(s.raw_value if s.raw_value is not None else 0)
+        if counts:
+            ev.failed = True
+            ev.failure_reasons = [
+                f"{lab}({display[key]}) 出现 {n} 次" for key, n in counts.items()
+                for lab in (key[0],)
+            ]
+
+        # 重复段
+        by_label: dict[tuple[str, str], list[PhaseSegment]] = {}
+        for s in ev.phases:
+            by_label.setdefault((s.axis, s.label), []).append(s)
+        parts = [
+            f"{axis}{lab}{i}:{round(s.duration_ms, 1):g}"
+            for (axis, lab), group in by_label.items()
+            if len(group) > 1
+            for i, s in enumerate(sorted(group, key=lambda x: (x.t0, x.t1)), 1)
+        ]
+        if parts:
+            ev.repeated = True
+            ev.repeated_detail = ", ".join(parts)
+
+        # 异常（阈值按通道）
+        ch_cfg = ch_map.get(ev.channel)
+        pair_ok = not cfg.abnormal_gear_pairs or (ev.from_gear, ev.to_gear) in cfg.abnormal_gear_pairs
+        if pair_ok and ch_cfg is not None:
+            sig_thresholds = ch_cfg.abnormal_signal_thresholds
+            ch_thresholds = ch_cfg.abnormal_thresholds_ms
+            for label, axis in cfg.phase_columns():
+                group = [s for s in ev.phases if s.label == label and s.axis == axis]
+                if not group:
+                    continue
+                # 阈值按「信号 → 含义」精确匹配；同一含义的不同信号互不串味。
+                by_signal: dict[str, list[PhaseSegment]] = {}
+                for seg in group:
+                    if seg.source_signal:
+                        by_signal.setdefault(seg.source_signal, []).append(seg)
+                for signal, segs in by_signal.items():
+                    key = abnormal_key(signal, label)
+                    thr = sig_thresholds.get(key, ch_thresholds.get(label))
+                    if thr is None:
+                        continue
+                    total = sum(
+                        max(0.0, (min(s.t1, ev.t1) - max(s.t0, ev.t0)) * 1000.0)
+                        for s in segs
+                    )
+                    if total > thr:
+                        ev.abnormal.append(
+                            f"{signal}·{axis}{label} {total:.1f}ms > {thr:g}ms"
+                        )
+                # 没有源信号的段（合成数据）仍按通道级口径汇总
+                if any(not s.source_signal for s in group):
+                    thr = ch_thresholds.get(label)
+                    total = ev.phase_total_ms(label, axis)
+                    if thr is not None and total is not None and total > thr:
+                        ev.abnormal.append(f"{axis}{label} {total:.1f}ms > {thr:g}ms")
+
+        # 校验
+        if ev.total_ms < cfg.min_shift_ms:
+            issues.append(
+                ValidationIssue("SHORT_EVENT", "WARN",
+                                f"事件时长 {ev.total_ms:.1f}ms < {cfg.min_shift_ms:g}ms",
+                                {"file": ev.file, "channel": ev.channel, "t0": ev.t0})
+            )
+        phase_sum = sum(s.duration_ms for s in ev.phases)
+        if abs(phase_sum - ev.total_ms) > 30.0:
+            issues.append(
+                ValidationIssue("PHASE_SUM_MISMATCH", "WARN",
+                                f"阶段和 {phase_sum:.1f}ms 与事件时长 {ev.total_ms:.1f}ms 不符",
+                                {"file": ev.file, "channel": ev.channel, "t0": ev.t0})
+            )
+    for s in phase_segs:
+        if s.duration_ms < cfg.min_phase_ms:
+            issues.append(
+                ValidationIssue("SHORT_PHASE", "WARN",
+                                f"阶段 {s.label} 时长 {s.duration_ms:.1f}ms < {cfg.min_phase_ms:g}ms",
+                                {"file": s.file, "signal": s.source_signal, "t0": s.t0})
+            )
+
+
+def finalize_events(
+    events: list[ShiftEvent],
+    segs: list[PhaseSegment],
+    cfg: EngineConfig,
+    issues: list[ValidationIssue],
+    file_start: float,
+    file_end: float,
+) -> None:
+    """阶段归属（中点窗口）+ 失败/重复/异常/校验。"""
+    _assign_phases(events, segs, cfg, file_start, file_end)
+    _decorate_events(events, segs, cfg, issues, file_start, file_end)
+
+
+def split_events_by_phase_gaps(
+    events: list[ShiftEvent],
+    cfg: EngineConfig,
+    resolver: Resolver,
+    series: dict[str, object],
+) -> list[ShiftEvent]:
+    """同一事件里出现两次换挡（阶段组之间有明显空档）时拆成两个事件。
+
+    空档阈值取「最短阶段 / 毛刺」的较大者，避免把采样抖动误判成新换挡。
+    """
+    gap_s = max(cfg.min_phase_ms, cfg.glitch_ms) / 1000.0
+    ch_map = {c.name: c for c in cfg.channels}
+    out: list[ShiftEvent] = []
+    for ev in events:
+        ordered = sorted(ev.phases, key=lambda s: (s.t0, s.t1))
+        if len(ordered) < 2:
+            out.append(ev)
+            continue
+        groups: list[list[PhaseSegment]] = []
+        cur = [ordered[0]]
+        for s in ordered[1:]:
+            if s.t0 - max(x.t1 for x in cur) >= gap_s - _EPS:
+                groups.append(cur)
+                cur = []
+            cur.append(s)
+        groups.append(cur)
+        if len(groups) == 1:
+            out.append(ev)
+            continue
+        ch = ch_map.get(ev.channel)
+        for i, group in enumerate(groups):
+            if i == 0:
+                new_ev = ev
+            else:
+                t = group[0].t0
+                from_label = ev.from_gear
+                to_label = ev.to_gear
+                if ch is not None:
+                    cur_series = series.get(ch.current_gear_signal) if ch.current_gear_signal else None
+                    tgt_series = series.get(ch.target_gear_signal) if ch.target_gear_signal else None
+                    if cur_series is not None:
+                        from_label = resolver.gear_label(cur_series.name, cur_series.value_at(t))
+                    if tgt_series is not None:
+                        to_label = resolver.gear_label(tgt_series.name, tgt_series.value_at(t))
+                new_ev = ShiftEvent(
+                    index=ev.index, channel=ev.channel, file=ev.file,
+                    t0=t, t1=group[-1].t1, from_gear=from_label, to_gear=to_label,
+                )
+            new_ev.phases = group
+            new_ev.t0 = min(s.t0 for s in group)
+            new_ev.t1 = max(s.t1 for s in group)
+            out.append(new_ev)
+    return out
