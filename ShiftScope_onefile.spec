@@ -1,10 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for ShiftScope (onefile mode, single .exe).
+"""PyInstaller onefile spec for ShiftScope (single self-contained .exe).
 
-Slower first launch (extracts to temp), but produces one self-contained .exe.
+Single-file, no _internal folder. The exe unpacks to a temp dir on first launch.
+
+VC runtime handling (critical):
+  PyInstaller bundles VCRUNTIME140.dll but NOT MSVCP140.dll.  Mixing a bundled
+  VCRUNTIME140 with the system MSVCP140 proved to cause a 0xc0000005 access
+  violation on some Win10 machines (MSVCP140 14.36).  Fix: drop the bundled
+  VC runtime DLLs entirely so the app uses the OS's own consistent set.
+  If a target machine lacks the VC++ 2015-2022 x64 redistributable, install it.
+
 Build: pyinstaller --clean --noconfirm ShiftScope_onefile.spec
 Output: dist/ShiftScope.exe
 """
+import os
 from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = []
@@ -44,10 +53,29 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# --- Filter out bundled VC runtime DLLs (use the OS's own consistent set) ---
+# Windows is case-insensitive; PyInstaller dests look like "VCRUNTIME140.dll".
+_VC_RUNTIME_DROP = {
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "concrt140.dll",
+    "vcomp140.dll",
+}
+
+def _is_vc_runtime(dest_name: str) -> bool:
+    base = os.path.basename(dest_name).lower()
+    return base in _VC_RUNTIME_DROP or base.startswith("api-ms-win-")
+
+_filtered_binaries = [b for b in a.binaries if not _is_vc_runtime(b[0])]
+print(f"[spec] binaries {len(a.binaries)} -> {len(_filtered_binaries)} after dropping VC runtime")
+
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
+    _filtered_binaries,
     a.datas,
     [],
     name="ShiftScope",

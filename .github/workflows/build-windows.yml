@@ -24,29 +24,32 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
+      - name: Build with PyInstaller (onefile, single exe)
+        run: |
+          python -m PyInstaller --clean --noconfirm ShiftScope_onefile.spec
+
+      - name: Verify onefile build
+        run: |
+          if (-not (Test-Path "dist\ShiftScope.exe")) { throw "onefile exe not found" }
+          $f = Get-Item "dist\ShiftScope.exe"
+          Write-Host "onefile size: $([math]::Round($f.Length/1MB,1)) MB"
+          Write-Host "Build OK"
+
+      - name: Upload artifact (onefile, single exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShiftScope-windows-onefile
+          path: dist/ShiftScope.exe
+          retention-days: 30
+
+      # onedir 备选（启动更快，但需整目录拷贝）
       - name: Build with PyInstaller (onedir)
         run: |
           python -m PyInstaller --clean --noconfirm ShiftScope.spec
 
-      - name: Verify build
-        run: |
-          if (-not (Test-Path "dist\ShiftScope\ShiftScope.exe")) { throw "exe not found" }
-          Get-ChildItem "dist\ShiftScope" | Select-Object Name, Length
-          Write-Host "Build OK"
-
-      - name: Upload artifact (onedir, recommended)
+      - name: Upload artifact (onedir, fallback)
         uses: actions/upload-artifact@v4
         with:
           name: ShiftScope-windows-onedir
           path: dist/ShiftScope/
           retention-days: 30
-
-      # 如需单文件版本，取消下面两步注释（会额外耗时）
-      # - name: Build onefile
-      #   run: python -m PyInstaller --clean --noconfirm ShiftScope_onefile.spec
-      # - name: Upload onefile
-      #   uses: actions/upload-artifact@v4
-      #   with:
-      #     name: ShiftScope-windows-onefile
-      #     path: dist/ShiftScope.exe
-      #     retention-days: 30
