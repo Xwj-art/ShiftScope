@@ -1,0 +1,52 @@
+name: Build Windows exe
+
+on:
+  workflow_dispatch:          # 手动触发
+  push:
+    tags:
+      - 'v*'                  # 打 tag 也会触发
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (64-bit)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build with PyInstaller (onedir)
+        run: |
+          python -m PyInstaller --clean --noconfirm ShiftScope.spec
+
+      - name: Verify build
+        run: |
+          if (-not (Test-Path "dist\ShiftScope\ShiftScope.exe")) { throw "exe not found" }
+          Get-ChildItem "dist\ShiftScope" | Select-Object Name, Length
+          Write-Host "Build OK"
+
+      - name: Upload artifact (onedir, recommended)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShiftScope-windows-onedir
+          path: dist/ShiftScope/
+          retention-days: 30
+
+      # 如需单文件版本，取消下面两步注释（会额外耗时）
+      # - name: Build onefile
+      #   run: python -m PyInstaller --clean --noconfirm ShiftScope_onefile.spec
+      # - name: Upload onefile
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: ShiftScope-windows-onefile
+      #     path: dist/ShiftScope.exe
+      #     retention-days: 30
