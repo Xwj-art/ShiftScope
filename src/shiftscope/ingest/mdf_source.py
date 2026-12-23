@@ -8,14 +8,12 @@ asammdf 通道可能重名：重名时在 catalog 名后加 "#组号" 后缀并�
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 
 import numpy as np
 
 from ..core.errors import ShiftScopeError
 from ..core.models import DataBundle, Recording, SignalMeta, SignalSeries
 from .text_source import _dedupe_keep_last
-from .values import meta_kwargs
 
 
 def _iter_channel_entries(mdf) -> list[tuple[str, str, int, int]]:
@@ -100,7 +98,7 @@ def open_mdf(path: str) -> DataBundle:
     """打开 MF4/MDF3：只读 header/catalog，信号采样在首次 get() 时按需加载。
 
     以前打开时会把 759 个通道全部 get 一遍并计算出现值，真实 194MB 日志约 20 秒；
-    现在打开只读组级 master 时间范围，勾选/分析某个信号时才解析该通道。
+    现在打开只读组级 master 时间范围，用户选择离散或分析用到某信号时才解析该通道。
     """
     import asammdf
 
@@ -115,7 +113,6 @@ def open_mdf(path: str) -> DataBundle:
     spans = _group_time_spans(mdf, {group for _d, _n, group, _i in entries})
 
     catalog: list[SignalMeta] = []
-    initial_meta: dict[str, SignalMeta] = {}
     for disp, _, group, index in entries:
         count, t_min, t_max = spans.get(group, (0, 0.0, 0.0))
         meta = SignalMeta(
@@ -127,12 +124,8 @@ def open_mdf(path: str) -> DataBundle:
             t_min=t_min,
             t_max=t_max,
             value_codes=_channel_value_codes(mdf, group, index),
-            **meta_kwargs([]),
         )
-        initial_meta[disp] = meta
         catalog.append(meta)
-
-    recording_ref: list[Recording] = []
 
     def _loader(display_name: str) -> SignalSeries:
         ch_name, group, index = entry_map[display_name]  # KeyError → UnknownSignalError
@@ -140,25 +133,13 @@ def open_mdf(path: str) -> DataBundle:
         t_arr = np.asarray(sig.timestamps, dtype=np.float64)  # asammdf 时间轴单位即秒
         v_arr = np.asarray(sig.samples)
         mask = _dedupe_keep_last(t_arr)
-        series = SignalSeries(
+        return SignalSeries(
             display_name,
             t_arr[mask],
             v_arr[mask],
             unit=str(sig.unit or ""),
             source=abspath,
         )
-        # 首次加载后回填出现值/连续量/真实时间范围，后续 UI 与输出表即可复用
-        base = initial_meta.get(display_name)
-        if base is not None and recording_ref:
-            loaded = replace(
-                base,
-                sample_count=len(series),
-                t_min=float(series.t[0]) if len(series) else 0.0,
-                t_max=float(series.t[-1]) if len(series) else 0.0,
-                **meta_kwargs(series.v, name=display_name, unit=base.unit),
-            )
-            recording_ref[0].update_meta(loaded)
-        return series
 
     recording = Recording(
         file=abspath,
@@ -166,5 +147,4 @@ def open_mdf(path: str) -> DataBundle:
         catalog=catalog,
         loader=_loader,
     )
-    recording_ref.append(recording)
     return DataBundle([recording])

@@ -30,8 +30,9 @@ class SignalMeta:
     sample_count: int = 0
     t_min: float = 0.0
     t_max: float = 0.0
-    observed_values: tuple[Value, ...] = ()  # 该信号中出现过的离散值（数值或字符串枚举，去重）
-    is_continuous: bool = False               # 出现值超过 MAX_OBSERVED_VALUES → True，UI 不逐值列出
+    observed_values: tuple[Value, ...] = ()  # 该信号中出现过的离散值（按需加载后填充）
+    # 历史字段（启发式估计）；连续/离散以用户声明为准，见 EngineConfig.discrete_signals
+    is_continuous: bool = False
     value_counts: tuple[tuple[Value, int], ...] = ()  # (值, 出现次数)，与 observed_values 对应
     # 字符串枚举值 → 原始数值码（来自 MDF3 转换表 param_val；仅用于显示「真实值」）
     value_codes: tuple[tuple[Value, float], ...] = ()

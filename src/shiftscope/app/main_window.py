@@ -663,6 +663,7 @@ class MainWindow(QMainWindow):
         cfg.channels = self.picker.build_channels()
         cfg.values = self.picker.build_values()
         cfg.signal_labels = self.picker.build_signal_labels()
+        cfg.discrete_signals = self.picker.discrete_signals()
         # 异常阈值：通道级 + 「信号→含义」级
         ab = self._abnormal_from_table()
         ranges = self._ranges_from_table()

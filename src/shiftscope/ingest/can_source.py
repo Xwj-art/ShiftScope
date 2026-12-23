@@ -1,13 +1,13 @@
 """ingest.can_source —— BLF 与 CANoe ASC 共用数据源（契约 §4）。
 
-python-can 读报文 + cantools DBC 解码；eager 单遍解码全部报文。
+打开时只读取原始帧（fid / 时间戳 / 数据）并建立信号目录，不解码任何信号：
+- 信号目录（SignalMeta）的名称、单位、报文组来自 DBC；
+- 样本数与时间范围由帧按报文统计（无需解码）；
+- 信号值真正用到时才按需解码：Recording.get(name) 只解该信号所属报文的帧。
+
+因此打开大文件不再做「全量信号解码 + 回填」，耗时只与读帧有关。
 信号名用 DBC 信号名；多条报文含同名信号时加 "报文名." 前缀区分。
 时间轴取 msg.timestamp（float 秒）。
-
-性能要点（真实 ASC 文件可达 257 万帧）：
-- DBC 解析结果按路径缓存，多文件/换 DBC 时不重复解析；
-- 解码缓存 (frame_id, data) → 值字典：日志中大量重复帧（空闲/心跳帧）只解码一次；
-- 预处理帧 ID → 信号名映射，热循环内不做字典二次查找。
 """
 
 from __future__ import annotations
@@ -19,17 +19,15 @@ import numpy as np
 
 from ..core.errors import ConfigError, ShiftScopeError
 from ..core.models import DataBundle, Recording, SignalMeta, SignalSeries
-from .values import meta_kwargs, sort_and_dedupe
+from .values import sort_and_dedupe
 
-# 支持的 CAN 日志格式 → python-can Reader 类名
+# 支持的 CAN 日志格式 → python-can Reader 类名（仅回退路径使用）
 _READERS = {"blf": "BLFReader", "asc": "ASCReader"}
+
 
 # DBC 解析缓存：key = (绝对路径, mtime, size) → frame_id → Message
 # 避免多文件加载、重新配置信号时重复解析同一个 DBC。
 _DBC_CACHE: dict[tuple, dict[int, object]] = {}
-
-# 单帧解码结果缓存上限（防止高熵数据把内存吃满）
-_DECODE_CACHE_MAX = 200_000
 
 
 def _dbc_cache_key(dbc: str) -> tuple:
@@ -126,19 +124,194 @@ def _export_signal_names(msg_by_id: dict[int, object]) -> dict[tuple[int, str], 
     return mapping
 
 
+def _read_frames(path: str, fmt: str):
+    """读取全部原始帧：返回 (fids, timestamps, datas[N, W], dlen)。"""
+    if fmt == "blf":
+        # 快速路径：C 扩展/向量化解析 BLF；格式异常时回退 python-can。
+        try:
+            from .blf_fast import BLFFastError, extract_frames
+
+            return extract_frames(path)
+        except BLFFastError:
+            pass
+        return _read_frames_fallback(path, fmt)
+    if fmt == "asc":
+        # 快速路径：C 扩展批量解析经典 CAN ASC；不支持或异常时回退 python-can。
+        try:
+            from .asc_fast import ASCFastError, extract_frames, supported
+
+            if supported(path):
+                return extract_frames(path)
+        except (ASCFastError, ImportError, OSError, ValueError):
+            pass
+        return _read_frames_fallback(path, fmt)
+    return _read_frames_fallback(path, fmt)
+
+
+def _read_frames_fallback(path: str, fmt: str):
+    """python-can 逐帧回退读取，结果与快速路径同构（datas 定宽 uint8 矩阵）。"""
+    import can
+
+    reader_cls = getattr(can, _READERS[fmt])
+    fids: list[int] = []
+    stamps: list[float] = []
+    rows: list[bytes] = []
+    with reader_cls(path) as reader:
+        for frame in reader:
+            fids.append(int(frame.arbitration_id))
+            stamps.append(float(frame.timestamp))
+            rows.append(bytes(frame.data))
+    if not fids:
+        return (
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.float64),
+            np.zeros((0, 0), dtype=np.uint8),
+            np.empty(0, dtype=np.int64),
+        )
+    widths = [len(r) for r in rows]
+    datas = np.zeros((len(rows), max(1, max(widths))), dtype=np.uint8)
+    for i, row in enumerate(rows):
+        if row:
+            datas[i, : len(row)] = np.frombuffer(row, dtype=np.uint8)
+    return (
+        np.asarray(fids, dtype=np.int64),
+        np.asarray(stamps, dtype=np.float64),
+        datas,
+        np.asarray(widths, dtype=np.int64),
+    )
+
+
+class _CanSignalLoader:
+    """按需解码单个信号：只解析该信号所属报文的帧，不碰其他报文。
+
+    只保存 numpy 数组与普通字典，可 pickle：多进程加载返回主进程后仍可用。
+    """
+
+    def __init__(
+        self, source: str, dbc_paths: list[str],
+        fids: np.ndarray, timestamps: np.ndarray, datas: np.ndarray, dlen: np.ndarray,
+        spans: dict[int, tuple[int, int, int, float, float]],
+        index: dict[str, tuple[int, str, str]],
+    ) -> None:
+        self._source = source
+        self._dbc_paths = list(dbc_paths)
+        self._fids = fids                # 已按 fid 稳定排序（同 fid 内保持原文件顺序）
+        self._timestamps = timestamps
+        self._datas = datas
+        self._dlen = dlen
+        self._spans = spans              # fid → (start, end, count, t_min, t_max)
+        self._index = index              # 导出信号名 → (fid, DBC 信号名, 单位)
+
+    def __call__(self, name: str) -> SignalSeries:
+        fid, sig_name, unit = self._index[name]  # KeyError → UnknownSignalError
+        t, v = self._decode(fid, sig_name)
+        return SignalSeries(name, t, v, unit=unit, source=self._source)
+
+    def _decode(self, fid: int, sig_name: str):
+        """解码指定报文的全部帧并抽出单个信号：去重后只对唯一帧调 cantools。"""
+        span = self._spans.get(fid)
+        if span is None:
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+        s0, s1 = span[0], span[1]
+        if s1 <= s0:
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+        t = self._timestamps[s0:s1]
+        lens = self._dlen[s0:s1].astype(np.int64)
+        width = int(lens.max())
+        if width <= 0:
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+        d = self._datas[s0:s1, :width]
+        mask = np.arange(width)[None, :] < lens[:, None]
+        payload = np.where(mask, d, 0).astype(np.uint8)
+        kcols = (width + 7) // 8
+        if kcols * 8 != width:
+            padded = np.zeros((s1 - s0, kcols * 8), dtype=np.uint8)
+            padded[:, :width] = payload
+        else:
+            padded = np.ascontiguousarray(payload)
+        cols = padded.view("<i8")
+        order = np.lexsort(tuple(cols[:, j] for j in range(kcols - 1, -1, -1)))
+        sp = padded[order]
+        is_new = np.ones(sp.shape[0], dtype=bool)
+        if sp.shape[0] > 1:
+            is_new[1:] = np.any(sp[1:] != sp[:-1], axis=1)
+        starts = np.flatnonzero(is_new)
+        uniq_lens = np.maximum.reduceat(lens[order], starts)
+        loc = np.empty(sp.shape[0], dtype=np.int64)
+        loc[order] = np.cumsum(is_new) - 1
+
+        message = _load_dbc_messages(self._dbc_paths)[fid]
+        decoded: list = []
+        for ui, st in enumerate(starts):
+            raw = sp[st, : int(uniq_lens[ui])].tobytes()
+            try:
+                decoded.append(message.decode(raw, decode_choices=False))
+            except Exception:
+                decoded.append(None)
+        try:
+            col = np.array(
+                [
+                    dd[sig_name] if (dd is not None and sig_name in dd) else np.nan
+                    for dd in decoded
+                ],
+                dtype=np.float64,
+            )
+        except (TypeError, ValueError):
+            col = np.empty(len(decoded), dtype=np.float64)
+            for i, dd in enumerate(decoded):
+                try:
+                    col[i] = (
+                        float(dd[sig_name])
+                        if (dd is not None and sig_name in dd)
+                        else np.nan
+                    )
+                except (TypeError, ValueError):
+                    col[i] = np.nan
+        v = col[loc]
+        ok = ~np.isnan(v)
+        t_ok, v_ok = sort_and_dedupe(t[ok], v[ok])
+        return t_ok, v_ok.astype(np.float64, copy=False)
+
+
+def _group_frames(fids, timestamps, datas, dlen):
+    """按 fid 稳定排序并裁剪数据宽度；返回 (frames, spans)。
+
+    spans: fid → (start, end, count, t_min, t_max)。排序后同 fid 帧连续，
+    且保持原文件内的先后顺序（t 轴单调性由 sort_and_dedupe 兜底）。
+    """
+    if fids.size == 0:
+        return (
+            (fids, timestamps, np.zeros((0, 0), dtype=np.uint8), dlen.astype(np.int64)),
+            {},
+        )
+    order = np.argsort(fids, kind="stable")
+    fids = fids[order]
+    timestamps = timestamps[order]
+    datas = datas[order]
+    dlen = dlen[order].astype(np.int64, copy=False)
+    width = int(dlen.max())
+    if 0 < width < datas.shape[1]:
+        datas = np.ascontiguousarray(datas[:, :width])
+    uf, starts, counts = np.unique(fids, return_index=True, return_counts=True)
+    tmin = np.minimum.reduceat(timestamps, starts)
+    tmax = np.maximum.reduceat(timestamps, starts)
+    spans = {
+        int(f): (int(s), int(s + c), int(c), float(lo), float(hi))
+        for f, s, c, lo, hi in zip(uf, starts, counts, tmin, tmax)
+    }
+    return (fids, timestamps, datas, dlen), spans
+
+
 def open_can(path: str, fmt: str, dbc_paths: list[str] | None) -> DataBundle:
-    """打开 BLF/ASC 文件并用 DBC 解码，返回单个 Recording 的 DataBundle（eager）。"""
+    """打开 BLF/ASC：只读帧 + 建立信号目录；信号值在 get() 时按需解码。"""
     if not dbc_paths:
         raise ConfigError(f"解析 {fmt} 文件 {path} 必须提供 dbc_paths")
 
-    # 延迟 import can：BLF 快速路径完全不用 python-can，而 `import can` 会
-    # 连带加载 can.io.mf4 → asammdf（实测 0.6~0.8s）。只在回退路径/ASC 时导入。
     abspath = os.path.abspath(path)
     msg_by_id = _load_dbc_messages(dbc_paths)
     name_map = _export_signal_names(msg_by_id)
 
-    # 预处理：frame_id → (message, [(信号名, 导出名, 单位)], 报文名)
-    # 热循环内不再重复查 name_map / 读 signal.unit。
+    # frame_id → (报文名, [(DBC信号名, 导出名, 单位)])
     frame_plan: dict[int, tuple] = {}
     for fid, message in msg_by_id.items():
         plan = [
@@ -146,263 +319,42 @@ def open_can(path: str, fmt: str, dbc_paths: list[str] | None) -> DataBundle:
             for sig in message.signals
             if (fid, sig.name) in name_map
         ]
-        frame_plan[fid] = (message, plan, message.name)
-
-    # export_name -> (时间列表, 值列表)；catalog 顺序按首次出现
-    samples: dict[str, tuple[list[float], list[float]]] = {}
-    units: dict[str, str] = {}
-    groups: dict[str, str] = {}
-
-    # 解码缓存：相同 (frame_id, data) 只解码一次。真实日志里空闲/心跳帧
-    # 的 data 大量重复，能显著减少 cantools 的 Python 解码调用次数。
-    decode_cache: dict[tuple[int, bytes], dict[str, object] | None] = {}
-
-    def _consume_vectorized(fids, timestamps, datas, dlen, frame_plan, samples, units, groups) -> None:
-        """向量化解码：只对唯一的 (fid,data) 调用 cantools，再广播回所有帧。
-
-        结构（按 fid 分组，替代旧的「全信号 × 全唯一帧 NaN 大数组 + 标量写」）：
-        1. lexsort 去重：把 payload 按 8 字节打包成 int64 列，lexsort + 边界
-           检测替代 structured np.unique（实测 2.2x，分组结果完全一致）；
-        2. 唯一帧按 fid 天然连续（fid 是主排序键），逐 fid 解码其唯一帧；
-        3. 每个信号列用列表推导一次成型（per-fid 小数组），fancy 索引广播回
-           该 fid 的全部帧——消除旧实现 N_unique × N_signals 的 NaN 数组
-           （BLF 842 信号 × 9.8 万唯一帧 ≈ 660MB）与 174 万次标量写。
-        """
-        if fids.size == 0:
-            return
-        # 1. 只保留 DBC 定义的报文
-        valid_ids = np.fromiter(frame_plan.keys(), dtype=np.int64)
-        keep = np.isin(fids, valid_ids)
-        if not keep.any():
-            return
-        fids = fids[keep]
-        timestamps = timestamps[keep]
-        datas = datas[keep]
-        dlen = dlen[keep]
-
-        # 2. 联合去重 (fid, data payload)：lexsort + 边界检测。
-        #    关键裁剪：只用实际有效数据宽度（经典 CAN=8），不拿满 64 列去排。
-        #    超出有效长度的字节清零，确保同值不同 padding 视为同一帧。
-        n = fids.size
-        width = int(dlen.max()) if dlen.size else 0
-        if width <= 0:
-            return
-        mask = np.arange(width)[None, :] < dlen[:, None]
-        payload = (datas[:, :width] * mask).astype(np.uint8)
-        # 打包成 8 字节 int64 列（不足补零），fid 为主排序键
-        kcols = (width + 7) // 8
-        if kcols * 8 != width:
-            padded = np.zeros((n, kcols * 8), dtype=np.uint8)
-            padded[:, :width] = payload
-            payload = padded
-        cols = np.ascontiguousarray(payload).view("<i8")  # (n, kcols)
-        order = np.lexsort(
-            tuple(cols[:, j] for j in range(kcols - 1, -1, -1)) + (fids,)
-        )
-        sf = fids[order]
-        sc = cols[order]
-        is_new = np.diff(sf) != 0
-        for j in range(kcols):
-            is_new |= np.diff(sc[:, j]) != 0
-        starts = np.concatenate(([0], np.nonzero(is_new)[0] + 1))
-        n_uniq = int(starts.size)
-        inverse = np.empty(n, dtype=np.int64)
-        inverse[order] = np.repeat(
-            np.arange(n_uniq), np.diff(np.concatenate((starts, [n])))
-        )
-        u_fid = sf[starts]
-        u_data = payload[order[starts]]  # (n_uniq, kcols*8) uint8
-        # 每个唯一帧的有效长度（组内最大，供 decode 切片）
-        u_len = np.zeros(n_uniq, dtype=np.int64)
-        np.maximum.at(u_len, inverse, dlen)
-
-        # 3. 逐 fid 解码其唯一帧，按信号列向量化广播回帧。
-        #    唯一帧按 fid 有序 → fid 组是连续切片；帧侧先按 fid 稳定排序一次，
-        #    各 fid 的帧索引也是连续切片（避免逐 fid 全表 nonzero 扫描）。
-        fid_bounds = np.concatenate(
-            ([0], np.nonzero(np.diff(u_fid) != 0)[0] + 1, [n_uniq])
-        )
-        fr_order = np.argsort(fids, kind="stable")
-        fr_fid = fids[fr_order]
-        fr_bounds = np.concatenate(
-            ([0], np.nonzero(np.diff(fr_fid) != 0)[0] + 1, [n])
-        )
-        # 帧侧 fid → (fr_start, fr_end) 快速定位（fr_fid 升序）
-        fr_fid_vals = fr_fid[fr_bounds[:-1]]
-        fr_pos = {int(fv): i for i, fv in enumerate(fr_fid_vals)}
-
-        for bi in range(fid_bounds.size - 1):
-            u0, u1 = int(fid_bounds[bi]), int(fid_bounds[bi + 1])
-            fid = int(u_fid[u0])
-            plan = frame_plan.get(fid)
-            if plan is None:
-                continue
-            message, sig_plan, msg_name = plan
-            m = u1 - u0
-            # 解码该 fid 的全部唯一帧（cantools 逐帧，次数=唯一帧数，无法避免）
-            decoded_list: list = []
-            for ui in range(u0, u1):
-                raw = u_data[ui, : int(u_len[ui])].tobytes()
-                try:
-                    decoded_list.append(message.decode(raw, decode_choices=False))
-                except Exception:
-                    decoded_list.append(None)
-            # 帧侧：该 fid 的全部帧 → 局部唯一索引
-            fi = fr_pos.get(fid)
-            if fi is None:
-                continue
-            fr = fr_order[int(fr_bounds[fi]): int(fr_bounds[fi + 1])]
-            loc = inverse[fr] - u0
-            t_fr = timestamps[fr]
-            for sig_name, export_name, unit in sig_plan:
-                # 快路径：cantools decode_choices=False 返回数值，直接成列；
-                # 罕见的不可转 float 值走慢路径逐项兜底（与旧实现语义一致：
-                # 解码失败/信号缺失/不可转 → 该点 NaN，不进 samples）。
-                try:
-                    col = np.array(
-                        [
-                            d[sig_name] if (d is not None and sig_name in d) else np.nan
-                            for d in decoded_list
-                        ],
-                        dtype=np.float64,
-                    )
-                except (TypeError, ValueError):
-                    col = np.empty(m, dtype=np.float64)
-                    for i, d in enumerate(decoded_list):
-                        try:
-                            col[i] = (
-                                float(d[sig_name])
-                                if (d is not None and sig_name in d)
-                                else np.nan
-                            )
-                        except (TypeError, ValueError):
-                            col[i] = np.nan
-                v = col[loc]
-                ok = ~np.isnan(v)
-                if not ok.any():
-                    continue
-                samples[export_name] = (t_fr[ok], v[ok])
-                units[export_name] = unit
-                groups[export_name] = msg_name
-
-    def _consume(fid: int, timestamp: float, data: bytes) -> None:
-        """把一帧解码后追加到各信号的时间/值列表（解码缓存跨帧复用）。"""
-        plan = frame_plan.get(fid)
-        if plan is None:
-            return  # DBC 未定义的报文跳过
-        message, sig_plan, msg_name = plan
-        cache_key = (fid, data)
-        if cache_key in decode_cache:
-            decoded = decode_cache[cache_key]
-        else:
-            try:
-                decoded = message.decode(data, decode_choices=False)
-            except Exception:
-                decoded = None  # 长度不符等坏帧跳过
-            if len(decode_cache) < _DECODE_CACHE_MAX:
-                decode_cache[cache_key] = decoded
-        if not decoded:
-            return
-        for sig_name, export_name, unit in sig_plan:
-            if sig_name not in decoded:
-                continue
-            try:
-                value = float(decoded[sig_name])
-            except (TypeError, ValueError):
-                continue  # 非数值信号值跳过
-            entry = samples.get(export_name)
-            if entry is None:
-                entry = ([], [])
-                samples[export_name] = entry
-                units[export_name] = unit
-                groups[export_name] = msg_name
-            entry[0].append(timestamp)
-            entry[1].append(value)
+        frame_plan[fid] = (message.name, plan)
 
     try:
-        if fmt == "blf":
-            # 快速路径：向量化解析 BLF + 向量化去重解码，跳过逐帧 Python 循环。
-            # 该路径已全量校验 fid/时间戳/data 与 python-can 一致；格式异常时回退。
-            try:
-                from .blf_fast import BLFFastError, extract_frames
-
-                fids, timestamps, datas, dlen = extract_frames(abspath)
-                _consume_vectorized(fids, timestamps, datas, dlen, frame_plan, samples, units, groups)
-            except BLFFastError:
-                # 快速路径格式异常 → 清空已产出数据，用 python-can 重来
-                import can
-
-                samples.clear()
-                units.clear()
-                groups.clear()
-                decode_cache.clear()
-                with can.BLFReader(abspath) as reader:
-                    for frame in reader:
-                        _consume(
-                            frame.arbitration_id,
-                            float(frame.timestamp),
-                            bytes(frame.data),
-                        )
-        elif fmt == "asc":
-            # ASC 快速路径：C 扩展批量解析 + 向量化去重解码，跳过逐帧 Python 循环。
-            # 已全量校验 257 万帧 fid/时间戳/data 与 python-can 一致；格式异常回退。
-            fast_ok = False
-            try:
-                from .asc_fast import ASCFastError, extract_frames, supported as asc_supported
-
-                if asc_supported(abspath):
-                    fids, timestamps, datas, dlen = extract_frames(abspath)
-                    _consume_vectorized(fids, timestamps, datas, dlen, frame_plan, samples, units, groups)
-                    fast_ok = True
-            except (ASCFastError, ImportError, OSError, ValueError):
-                pass
-            if not fast_ok:
-                import can
-
-                with can.ASCReader(abspath) as reader:
-                    for frame in reader:
-                        _consume(
-                            frame.arbitration_id,
-                            float(frame.timestamp),
-                            bytes(frame.data),
-                        )
-        else:
-            import can
-
-            reader_cls = getattr(can, _READERS[fmt])
-            with reader_cls(abspath) as reader:
-                for frame in reader:
-                    _consume(
-                        frame.arbitration_id,
-                        float(frame.timestamp),
-                        bytes(frame.data),
-                    )
+        raw = _read_frames(abspath, fmt)
     except ConfigError:
+        raise
+    except ShiftScopeError:
         raise
     except Exception as exc:
         raise ShiftScopeError(f"读取 {fmt} 文件失败 {abspath}: {exc}") from exc
+    (fids, timestamps, datas, dlen), spans = _group_frames(*raw)
+    del raw
 
-    series: dict[str, SignalSeries] = {}
     catalog: list[SignalMeta] = []
-    for name, (t_list, v_list) in samples.items():
-        # 真实 CANoe 日志多路帧交错会造成时间戳局部回退，需稳定排序后再去重
-        t_arr, v_arr = sort_and_dedupe(t_list, v_list)
-        v_arr = v_arr.astype(np.float64, copy=False)
-        series[name] = SignalSeries(
-            name, t_arr, v_arr, unit=units[name], source=abspath
-        )
-        catalog.append(
-            SignalMeta(
-                name=name,
-                unit=units[name],
-                source=abspath,
-                channel_group=groups[name],
-                sample_count=int(t_arr.size),
-                t_min=float(t_arr[0]) if t_arr.size else 0.0,
-                t_max=float(t_arr[-1]) if t_arr.size else 0.0,
-                **meta_kwargs(v_arr, name=name, unit=units[name]),
+    index: dict[str, tuple[int, str, str]] = {}  # 导出名 → (fid, DBC 信号名, 单位)
+    for fid, (msg_name, sig_plan) in frame_plan.items():
+        span = spans.get(fid)
+        if span is None:
+            continue
+        _s0, _s1, count, t_min, t_max = span
+        for sig_name, export_name, unit in sig_plan:
+            catalog.append(
+                SignalMeta(
+                    name=export_name,
+                    unit=unit,
+                    source=abspath,
+                    channel_group=msg_name,
+                    sample_count=count,
+                    t_min=t_min,
+                    t_max=t_max,
+                )
             )
-        )
+            index[export_name] = (fid, sig_name, unit)
 
-    recording = Recording(file=abspath, format=fmt, catalog=catalog, series=series)
+    loader = _CanSignalLoader(
+        abspath, list(dbc_paths), fids, timestamps, datas, dlen, spans, index
+    )
+    recording = Recording(file=abspath, format=fmt, catalog=catalog, loader=loader)
     return DataBundle([recording])

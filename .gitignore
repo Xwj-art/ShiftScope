@@ -35,3 +35,8 @@ screenshots/loop_test/
 tests/data/asc/ND02513_*.asc
 tests/data/mdf/*.dat
 tests/data/**/*.part
+
+# Local packaging outputs / compiler intermediates
+dist_fast/
+*.lib
+*.pdb

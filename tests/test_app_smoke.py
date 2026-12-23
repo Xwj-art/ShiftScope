@@ -70,6 +70,19 @@ def _row_of(t, sig, val):
     raise AssertionError(f"no row {sig}={val}")
 
 
+def _mark_discrete(picker, *names):
+    """模拟用户：把信号列表「值类型」下拉从默认「连续」改成「离散」。"""
+    from PySide6.QtWidgets import QComboBox
+
+    tree = picker.tree
+    for i in range(tree.topLevelItemCount()):
+        item = tree.topLevelItem(i)
+        if item.text(0) in names:
+            combo = tree.itemWidget(item, 5)
+            assert isinstance(combo, QComboBox)
+            combo.setCurrentIndex(combo.findData(True))  # True = 离散
+
+
 def _set_kind(t, picker, sig, val, kind_tuple):
     """模拟用户：在语义类型下拉里选 kind_tuple（同信号全部统一）。"""
     r = _row_of(t, sig, val)
@@ -83,6 +96,9 @@ def _annotate_standard(picker):
     """模拟用户标注：档位信号 + 阶段信号（ETC7_OutGearStatus=摘档）。"""
     from shiftscope.app.signal_picker import KIND_GEAR, KIND_PHASE
 
+    _mark_discrete(
+        picker, "ETC7_OutGearStatus", "ETC2_TargetGear", "ETC2_CurrentGear"
+    )
     t = picker.values_table
     # 阶段信号：ETC7_OutGearStatus 值 1 → 阶段 + 摘档
     r = _set_kind(t, picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
@@ -129,7 +145,10 @@ def test_main_window_and_value_catalog(qapp):
     assert {tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())} == set(SIGNAL_VALUES)
     win.picker.set_all_checked(True)
     assert set(win.picker.checked_names()) == set(SIGNAL_VALUES)
-    # 出现值目录：每个信号每个值一行
+    # 默认全部「连续」：每个信号只一行
+    assert win.picker.values_table.rowCount() == len(SIGNAL_VALUES)
+    # 改成「离散」后才列出现值目录：每个信号每个值一行
+    _mark_discrete(win.picker, *SIGNAL_VALUES)
     n_rows = sum(len(v) for v in SIGNAL_VALUES.values())
     assert win.picker.values_table.rowCount() == n_rows
     headers = [
@@ -210,6 +229,7 @@ def test_phase_label_six_options_and_change(qapp):
     win.set_bundle(make_bundle())
     picker = win.picker
     picker.set_all_checked(True)
+    _mark_discrete(picker, "ETC7_OutGearStatus")
     t = picker.values_table
     r = _set_kind(t, picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
     lab = t.cellWidget(r, 5)
@@ -234,6 +254,7 @@ def test_kind_choices_and_signal_wide_link(qapp):
     win.set_bundle(make_bundle())
     picker = win.picker
     picker.set_all_checked(True)
+    _mark_discrete(picker, "ETC2_TargetGear", "ETC2_CurrentGear")
     t = picker.values_table
 
     r = _row_of(t, "ETC2_TargetGear", 1.0)
@@ -479,6 +500,7 @@ def test_signals_shared_across_files_and_file_checkbox(qapp):
     assert tree.topLevelItem(0).text(4) == "2"  # 文件数
     win.picker.set_all_checked(True)
     assert len(win.picker.checked_names()) == len(SIGNAL_VALUES)
+    _mark_discrete(win.picker, *SIGNAL_VALUES)
     assert win.picker.values_table.rowCount() == sum(len(v) for v in SIGNAL_VALUES.values())
 
     # 文件勾选：逐个取消 → 清空 → 全选
@@ -513,6 +535,7 @@ def test_value_catalog_uses_all_files_values(qapp):
     win = MainWindow()
     win.set_bundle(DataBundle([rec("a.csv", np.array([0., 0., 1., 1., 1.] * 2))]))
     win.picker.set_all_checked(True)
+    _mark_discrete(win.picker, "S")
     assert win.picker.values_table.rowCount() == 2
 
     # 用户重新加载更多文件：第二个文件多了 2、3 两个值
@@ -583,6 +606,7 @@ def test_phase_default_is_unlabelled_and_preflight_warns(qapp):
     win = MainWindow()
     win.set_bundle(make_bundle())
     win.picker.set_all_checked(True)
+    _mark_discrete(win.picker, "ETC7_OutGearStatus")
     t = win.picker.values_table
     r = _set_kind(t, win.picker, "ETC7_OutGearStatus", 1.0, (KIND_PHASE, False))
     _wire_channel(win.picker)
@@ -653,11 +677,14 @@ def test_load_button_only_loads_checked_files(qapp):
     win.close()
 
 
-def test_lazy_signal_meta_loaded_only_when_checked(qapp):
-    """惰性数据源：打开时不读采样，勾选信号后才加载并回填出现值。"""
+def test_lazy_signal_loaded_only_when_marked_discrete(qapp):
+    """默认「连续」勾选也不读采样；只有把值类型改成「离散」才按需加载出现值。"""
     from dataclasses import replace
 
+    from PySide6.QtWidgets import QComboBox
+
     from shiftscope.app.main_window import MainWindow
+    from shiftscope.app.signal_picker import _CONTINUOUS_HINT
     from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
 
     calls = []
@@ -679,10 +706,33 @@ def test_lazy_signal_meta_loaded_only_when_checked(qapp):
     holder["rec"] = rec
     win = MainWindow()
     win.set_bundle(DataBundle([rec]))
+    picker = win.picker
     assert calls == []  # 仅打开不触发采样读取
-    win.picker.set_all_checked(True)
+    picker.set_all_checked(True)
+    assert calls == []  # 默认连续：勾选也不读采样
+    t = picker.values_table
+    assert t.rowCount() == 1
+    assert t.item(0, 2).text() == _CONTINUOUS_HINT
+
+    # 信号列表的「值类型」下拉：2 选 1，默认连续
+    item = picker.tree.topLevelItem(0)
+    combo = picker.tree.itemWidget(item, 5)
+    assert isinstance(combo, QComboBox)
+    assert [combo.itemText(i) for i in range(combo.count())] == ["连续", "离散"]
+    assert combo.currentData() is False
+
+    # 改成离散 → 才读该信号并列出出现值
+    combo.setCurrentIndex(combo.findData(True))
     assert calls == ["LazySignal"]
-    assert win.picker.values_table.rowCount() == 2
+    assert t.rowCount() == 2
+    assert picker.discrete_signals() == ["LazySignal"]
+    assert picker.is_continuous_signal("LazySignal") is False
+
+    # 切回连续 → 恢复一行，不重复读采样
+    combo.setCurrentIndex(combo.findData(False))
+    assert calls == ["LazySignal"]
+    assert t.rowCount() == 1
+    assert picker.is_continuous_signal("LazySignal") is True
     win.close()
 
 
@@ -727,6 +777,10 @@ def test_config_export_import_roundtrip(qapp, tmp_path):
     a = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg.values}
     b = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg2.values}
     assert a == b
+    assert sorted(cfg2.discrete_signals) == sorted(cfg.discrete_signals)
+    assert {
+        "ETC2_TargetGear", "ETC2_CurrentGear", "ETC7_OutGearStatus"
+    } <= set(cfg2.discrete_signals)
     win.close()
     win2.close()
 

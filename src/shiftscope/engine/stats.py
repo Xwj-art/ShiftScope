@@ -55,7 +55,7 @@ def _other_signals(
 
     顺序：当前档、目标档、其他信号（按通道声明顺序去重）。
     多通道时同名显示（如两个通道的「当前档」）会加通道名前缀区分。
-    其他信号按 SignalMeta.is_continuous 决定：连续量一列数值，离散量「值+含义」两列。
+    其他信号按 cfg.is_discrete 决定：连续量一列数值，离散量「值+含义」两列。
     """
     metas = metas or {}
     entries: list[tuple[str, str, bool, bool, str]] = []  # (sig, disp, is_cont, is_gear, ch_name)
@@ -72,8 +72,7 @@ def _other_signals(
             if sig and sig not in seen:
                 seen.add(sig)
                 disp = cfg.signal_labels.get(sig) or sig
-                meta = metas.get(sig)
-                is_cont = bool(meta is not None and meta.is_continuous)
+                is_cont = not cfg.is_discrete(sig)
                 entries.append((sig, disp, is_cont, False, ch.name))
     counts: dict[str, int] = {}
     for _sig, disp, _c, _g, _ch in entries:

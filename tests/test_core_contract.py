@@ -359,3 +359,28 @@ def test_single_sample_signal_is_not_silently_dropped():
     assert len(segs) == 1
     assert segs[0].t0 == 1.0
     assert segs[0].duration_ms == pytest.approx(20.0)
+
+
+def test_config_discrete_signals_roundtrip():
+    """discrete_signals 随配置保存/恢复；旧配置有值标注的信号仍按离散处理。"""
+    from shiftscope.core import ChannelConfig, EngineConfig
+
+    cfg = EngineConfig(
+        channels=[ChannelConfig("C", other_signals=["A", "B"])],
+        discrete_signals=["A"],
+    )
+    cfg.validate()
+    d = cfg.to_dict()
+    assert d["discrete_signals"] == ["A"]
+    cfg2 = EngineConfig.from_dict(d)
+    assert cfg2.discrete_signals == ["A"]
+    assert cfg2.is_discrete("A") and not cfg2.is_discrete("B")
+
+    # 旧配置（无 discrete_signals 字段）：已逐值标注的信号仍按离散处理
+    d.pop("discrete_signals")
+    d["values"] = [
+        {"signal": "B", "value": 1.0, "kind": "ignore", "label": "开"}
+    ]
+    cfg3 = EngineConfig.from_dict(d)
+    assert cfg3.discrete_signals == []
+    assert cfg3.is_discrete("B") and not cfg3.is_discrete("A")

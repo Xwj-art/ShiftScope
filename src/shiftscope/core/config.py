@@ -84,6 +84,8 @@ class EngineConfig:
     values: list[ValueDef] = field(default_factory=list)
     # 连续量信号显示名（如 温度）：signal → label（分段统计表列名用）
     signal_labels: dict[str, str] = field(default_factory=dict)
+    # 用户声明为「离散」的信号：signal 名称列表；未列入的信号一律按连续处理
+    discrete_signals: list[str] = field(default_factory=list)
     # 通用阈值
     event_gap_s: float = 0.5        # 阶段段分组间隔 / 起点合并窗口 / 空闲收尾判据
     glitch_ms: float = 5.0          # 毛刺段丢弃阈值
@@ -119,6 +121,12 @@ class EngineConfig:
                 raise ConfigError(f"通道 {ch.name}: 未选任何信号")
 
     # -------------------------------------------------------------- 语义查询
+    def is_discrete(self, signal: str) -> bool:
+        """信号是否按离散量处理：显式声明为离散，或已对它逐值标注（兼容旧配置）。"""
+        if signal in self.discrete_signals:
+            return True
+        return any(v.signal == signal for v in self.values)
+
     def value_def(self, signal: str, value: Value) -> ValueDef | None:
         key = value_key(value)
         for v in self.values:
@@ -186,6 +194,7 @@ class EngineConfig:
                 for v in self.values
             ],
             "signal_labels": dict(self.signal_labels),
+            "discrete_signals": list(self.discrete_signals),
             "event_gap_s": self.event_gap_s,
             "glitch_ms": self.glitch_ms,
             "min_shift_ms": self.min_shift_ms,
@@ -236,6 +245,7 @@ class EngineConfig:
             for v in d.get("values", [])
         ]
         cfg.signal_labels = {str(k): str(v) for k, v in (d.get("signal_labels") or {}).items()}
+        cfg.discrete_signals = [str(s) for s in (d.get("discrete_signals") or [])]
         for attr in (
             "event_gap_s", "glitch_ms", "min_shift_ms", "min_phase_ms",
             "max_phase_ms", "gap_threshold_s",

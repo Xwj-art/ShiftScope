@@ -78,11 +78,7 @@ class DefaultEngine:
 
         all_events: list[ShiftEvent] = []
         all_segments = []
-        used_signals = {
-            name
-            for ch in config.channels
-            for name in _channel_signals(ch)
-        }
+        string_signals: set[str] = set()
         units = [(rec, ch) for rec in bundle.recordings for ch in config.channels]
         n_units = max(1, len(units))
 
@@ -107,6 +103,9 @@ class DefaultEngine:
                                     {"file": rec.file, "channel": ch.name, "signal": n})
                 )
                 series.pop(n)
+            for name, s in series.items():
+                if not np.issubdtype(np.asarray(s.v).dtype, np.number):
+                    string_signals.add(name)
             target = series.get(ch.target_gear_signal) if ch.target_gear_signal else None
             current = series.get(ch.current_gear_signal) if ch.current_gear_signal else None
             file_start, file_end = _time_span(series)
@@ -179,19 +178,17 @@ class DefaultEngine:
                 all_events.append(ev)
             all_segments.extend(segs)
 
-        # 惰性加载完成后重新合并元信息：出现值/连续量标记/真实时间范围此时才齐全
+        # 合并元信息（真实值码表等）供输出表使用
         metas = merge_signal_metas(bundle.recordings)
-        for name in sorted(used_signals):
-            meta = metas.get(name)
-            if meta is not None and any(isinstance(v, str) for v in meta.observed_values):
-                issues.append(
-                    ValidationIssue(
-                        "STRING_ENUM", "INFO",
-                        f"信号 {name} 是字符串枚举；出现值目录按字符串标注，"
-                        "「真实值」列没有 MDF3 数值码时显示字符串本身",
-                        {"signal": name},
-                    )
+        for name in sorted(string_signals):
+            issues.append(
+                ValidationIssue(
+                    "STRING_ENUM", "INFO",
+                    f"信号 {name} 是字符串枚举；出现值目录按字符串标注，"
+                    "「真实值」列没有 MDF3 数值码时显示字符串本身",
+                    {"signal": name},
                 )
+            )
 
         # 时间缺口提示（按 file+signal 去重）
         for f, sig in {(s.file, s.source_signal) for s in all_segments if s.spans_gap}:

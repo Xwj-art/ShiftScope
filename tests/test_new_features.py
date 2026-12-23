@@ -251,3 +251,68 @@ def test_dbc_parsed_once_per_session(monkeypatch):
     # 不同 DBC 集合（签名不匹配）必须拒绝共享 → 触发解析（这里应抛 AssertionError）
     with pytest.raises(Exception):
         cs._load_dbc_messages([dbc, dbc])
+
+
+def test_can_open_is_lazy_and_decodes_on_demand():
+    """BLF 打开只读帧建目录（不出现值）；get() 只解该信号，结果与逐帧参考一致。"""
+    import numpy as np
+
+    from shiftscope.ingest import blf_fast, open_any
+    from shiftscope.ingest.can_source import _export_signal_names, _load_dbc_messages
+    from shiftscope.ingest.values import sort_and_dedupe
+
+    p = _blf_path()
+    dbc_path = DATA_ROOT / "dbc" / "T1项目CAN通讯矩阵V4.5-MTCU.dbc"
+    if not p or not dbc_path.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    dbc = str(dbc_path)
+    rec = open_any(p, dbc_paths=[dbc]).recordings[0]
+    # 打开后目录齐全，但没有任何信号的出现值（说明未解码）
+    assert len(rec.catalog) > 100
+    assert all(not m.observed_values and not m.value_counts for m in rec.catalog)
+    assert all(m.sample_count > 0 and m.t_max >= m.t_min for m in rec.catalog)
+
+    name = "TCO1_TachoVehSpd"
+    series = rec.get(name)
+    assert len(series) > 0
+    # 只加载了被点名的信号
+    assert set(rec._cache) == {name}
+
+    # 逐帧参考解码（仅该信号的报文）对照
+    msg_by_id = _load_dbc_messages([dbc])
+    name_map = _export_signal_names(msg_by_id)
+    msg = next(
+        m for m in msg_by_id.values()
+        if any(name_map[(m.frame_id, s.name)] == name for s in m.signals)
+    )
+    db_sig = next(
+        s.name for s in msg.signals if name_map[(msg.frame_id, s.name)] == name
+    )
+    fids, ts, datas, dlen = blf_fast.extract_frames(p)
+    sel = np.flatnonzero(fids == msg.frame_id)
+    ref_t, ref_v = [], []
+    for i in sel:
+        try:
+            d = msg.decode(datas[i, : dlen[i]].tobytes(), decode_choices=False)
+        except Exception:
+            continue
+        if db_sig in d:
+            ref_t.append(float(ts[i]))
+            ref_v.append(float(d[db_sig]))
+    ref_t, ref_v = sort_and_dedupe(ref_t, ref_v)
+    assert len(series.t) == len(ref_t)
+    assert np.allclose(series.t, ref_t)
+    assert np.allclose(series.v, ref_v)
+
+
+def test_discrete_signals_config_drives_columns():
+    """连续/离散由配置 discrete_signals 决定：离散拆「值+含义」，连续一列数值。"""
+    from shiftscope.core import ChannelConfig, EngineConfig
+    from shiftscope.engine.stats import _other_signals
+
+    cfg = EngineConfig(
+        channels=[ChannelConfig("C", other_signals=["A", "B"])],
+        discrete_signals=["A"],
+    )
+    got = {sig: is_cont for sig, _disp, is_cont, _is_gear in _other_signals(cfg)}
+    assert got == {"A": False, "B": True}

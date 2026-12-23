@@ -10,8 +10,8 @@
 - 缓存目录用平台应用数据目录（Windows: %APPDATA%/ShiftScope/cache），
   与配置保存目录一致；不写入用户数据文件所在目录。
 - 缓存失败（目录不可写、pickle 异常）一律静默回退到正常解析，不影响功能。
-- 只缓存 eager 格式的 DataBundle（BLF/ASC/CSV/ASCI）；MDF 惰性加载的
-  Recording 含 loader 闭包不可 pickle，跳过缓存。
+- 只缓存 eager 格式的 DataBundle（CSV/ASCI）；BLF/ASC/MDF 为惰性数据源
+  （Recording 含 loader），打开很快、不写缓存。
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from ..core.models import DataBundle
 
 LOG = logging.getLogger(__name__)
 
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def _cache_dir() -> Path:

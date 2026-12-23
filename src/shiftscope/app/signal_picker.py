@@ -1,7 +1,10 @@
 """app.signal_picker —— 信号勾选 + 值语义标注 + 通道角色映射（契约 §6/§10）。
 
 界面分三块，块间用 QSplitter（可拖动分隔条放大任一区块），每块标题右侧 ▾/▸ 可折叠：
-- ① 信号列表：可勾选、可搜索（默认正则）、右键复制信号名、全选只作用于当前筛选
+- ① 信号列表：可勾选、可搜索（默认正则）、右键复制信号名、全选只作用于当前筛选；
+  「值类型」列是 2 选 1 下拉（连续 / 离散，默认连续）：
+  · 连续：不读信号值，出现值目录只列一行填含义（分析用到时才加载）
+  · 离散：才加载该信号的出现值，逐值标注语义
 - ② 出现值目录：语义三档（档位/阶段/其他）+ 含义 + 档序号(下拉 -1~8) + 轴
   · 档位：只填档序号（下拉 -1~8），含义固定 /（档位名由档序号自动生成）
   · 阶段：含义从 6 项中选（降扭/摘档/调速/进档/升扭/其他）；轴受表头开关控制
@@ -16,6 +19,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -66,6 +70,10 @@ NO_SELECTION = "（未选择）"
 (COL_SIGNAL, COL_ROLE, COL_VALUE, COL_CODE,
  COL_KIND, COL_LABEL, COL_ORDINAL, COL_AXIS) = range(8)
 VALUE_COLUMNS = ["信号", "角色", "值", "真实值", "语义类型", "含义", "档序号", "轴"]
+
+# 信号列表列：值为 2 选 1 下拉（连续 / 离散，默认连续）
+TREE_CONT_COL = 5
+TREE_HEADERS = ["信号名", "单位", "样本数(合计)", "时长(s)", "文件数", "值类型"]
 
 # 语义三档（不要失败状态）
 KIND_CHOICES: list[tuple[str, tuple[str, bool]]] = [
@@ -144,7 +152,7 @@ class SignalPickerPanel(QWidget):
         self._other_lists: dict[str, QListWidget] = {}
         self._name_edits: dict[str, QLineEdit] = {}
         self._annotations: dict[tuple[str, tuple[str, Value]], dict] = {}
-        self._signal_kind: dict[str, str] = {}
+        self._discrete: set[str] = set()  # 用户声明为「离散」的信号（默认全部连续）
         self._axis_enabled = False  # 轴列表头下拉：无 / 有（2轴/4轴）
         self._bundle: DataBundle | None = None
         self._merged_metas: dict = {}
@@ -200,8 +208,13 @@ class SignalPickerPanel(QWidget):
 
         self.tree = QTreeWidget(self._top_sec.content)
         # 所有文件共用一套 DBC/标注：信号只列一次（多文件合并样本数/时长）
-        self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(["信号名", "单位", "样本数(合计)", "时长(s)", "文件数"])
+        self.tree.setColumnCount(len(TREE_HEADERS))
+        self.tree.setHeaderLabels(TREE_HEADERS)
+        self.tree.headerItem().setToolTip(
+            TREE_CONT_COL,
+            "默认「连续」：不加载信号值，下方只列一行填含义；\n"
+            "改成「离散」才加载出现过的值，并逐值填含义。",
+        )
         self.tree.setAlternatingRowColors(True)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -333,13 +346,6 @@ class SignalPickerPanel(QWidget):
         self.axis_header_combo.show()
 
     # ---------------------------------------------------------------- 信号树
-    @staticmethod
-    def _guess_signal_kind(name: str) -> str:
-        n = name.lower()
-        if any(k in n for k in ("status", "state", "step", "phase", "stage")):
-            return KIND_PHASE
-        return KIND_UNLABELLED
-
     def set_bundle(self, bundle: DataBundle) -> None:
         """载入全部文件的信号并集；同名信号只出现一次，标注对全部文件生效。"""
         previously_checked = set(self.checked_names())
@@ -368,20 +374,35 @@ class SignalPickerPanel(QWidget):
                 )
                 child.setData(0, Qt.ItemDataRole.UserRole, name)
                 self.tree.addTopLevelItem(child)
-                if name not in self._signal_kind:
-                    self._signal_kind[name] = (
-                        KIND_IGNORE if meta.is_continuous
-                        else self._guess_signal_kind(name)
-                    )
-            for col, width in ((0, 380), (1, 70), (2, 100), (3, 80), (4, 70)):
+                self.tree.setItemWidget(
+                    child, TREE_CONT_COL, self._make_continuity_combo(name)
+                )
+            for col, width in ((0, 360), (1, 70), (2, 100), (3, 80), (4, 70), (5, 92)):
                 self.tree.setColumnWidth(col, width)
         finally:
             self._updating = False
         self._apply_tree_filter()
         if previously_checked:
-            self._ensure_signals_loaded(previously_checked)
+            self._load_signal_values(previously_checked)
         self._rebuild_values_table()
         self._refresh_combo_items()
+
+    def _make_continuity_combo(self, name: str) -> QComboBox:
+        """信号列表的「值类型」下拉：连续（默认）/ 离散，2 选 1。"""
+        combo = QComboBox()
+        combo.addItem("连续", False)
+        combo.addItem("离散", True)
+        combo.setCurrentIndex(1 if name in self._discrete else 0)
+        combo.setToolTip(
+            "连续（默认）：不加载信号值，下方只列一行填含义；\n"
+            "离散：加载出现过的值并逐值填含义。"
+        )
+        combo.currentIndexChanged.connect(
+            lambda _i, n=name, c=combo: self._on_continuity_changed(
+                n, bool(c.currentData())
+            )
+        )
+        return combo
 
     # ------------------------------------------------------------ 信号名搜索
     def _update_search_placeholder(self) -> None:
@@ -456,7 +477,7 @@ class SignalPickerPanel(QWidget):
             progress.hide()
             progress.deleteLater()
         if checked:
-            self._ensure_signals_loaded(self.checked_names())
+            self._load_signal_values(self.checked_names())
         self._rebuild_values_table()
         self._refresh_combo_items()
 
@@ -465,7 +486,7 @@ class SignalPickerPanel(QWidget):
             return
         name = item.data(0, Qt.ItemDataRole.UserRole)
         if item.checkState(0) == Qt.CheckState.Checked:
-            self._ensure_signals_loaded({name})
+            self._load_signal_values({name})
         self._read_annotations()
         self._rebuild_values_table()
         self._refresh_combo_items()
@@ -481,25 +502,61 @@ class SignalPickerPanel(QWidget):
         menu.exec(self.tree.mapToGlobal(pos))
 
     # ------------------------------------------------------- 出现值目录/语义标注
-    def _ensure_signals_loaded(self, names) -> None:
-        """惰性数据源：用户勾选信号时才解析通道并回填出现值目录。"""
+    def _on_continuity_changed(self, name: str, discrete: bool) -> None:
+        """切换「值类型」下拉：离散才加载出现值；切回连续恢复单行。"""
+        if self._updating:
+            return
+        self._read_annotations()
+        self.values_table.setRowCount(0)  # 防止 rebuild 时从旧表回读已丢弃的标注
+        if discrete:
+            self._discrete.add(name)
+            self._load_signal_values({name})
+        else:
+            self._discrete.discard(name)
+            hint_key = (name, value_key(_CONTINUOUS_HINT))
+            self._annotations = {
+                k: v for k, v in self._annotations.items()
+                if k[0] != name or k == hint_key
+            }
+        self._updating = True
+        try:
+            self._rebuild_values_table()
+        finally:
+            self._updating = False
+        self._refresh_combo_items()
+
+    def _load_signal_values(self, names) -> None:
+        """只为「离散」信号加载出现值：按需解码该信号并回填出现值目录。
+
+        连续信号不读值（分析真正用时由引擎按需加载）；已从目录里带出现值的
+        （如 CSV 直接解析出的）也无需再读。
+        """
         if self._bundle is None:
             return
-        wanted = set(names)
+        wanted = set(names) & self._discrete
         if not wanted:
             return
+        from shiftscope.ingest.values import observed
+
         changed = False
         for rec in self._bundle.recordings:
             for meta in list(rec.catalog):
-                if meta.name not in wanted:
+                if meta.name not in wanted or meta.observed_values:
                     continue
-                # 占位 meta：有样本数但还没有出现值 → 尚未加载
-                if meta.sample_count > 0 and not meta.observed_values:
-                    try:
-                        rec.get(meta.name)
-                        changed = True
-                    except Exception:
-                        continue
+                try:
+                    series = rec.get(meta.name)
+                except Exception:
+                    continue
+                vals, _cont, counts = observed(series.v)
+                rec.update_meta(replace(
+                    meta,
+                    sample_count=len(series),
+                    t_min=float(series.t[0]) if len(series) else 0.0,
+                    t_max=float(series.t[-1]) if len(series) else 0.0,
+                    observed_values=vals,
+                    value_counts=counts,
+                ))
+                changed = True
         if changed:
             self._merged_metas = merge_signal_metas(self._bundle.recordings)
 
@@ -579,7 +636,7 @@ class SignalPickerPanel(QWidget):
             meta = self._signal_meta(name)
             if meta is None:
                 continue
-            if meta.is_continuous:
+            if name not in self._discrete:
                 rows.append((name, None, -1))  # 连续量：只一行
                 continue
             counts = {value_key(v): n for v, n in meta.value_counts}
@@ -778,7 +835,6 @@ class SignalPickerPanel(QWidget):
         if sig_item is None:
             return
         sig = sig_item.text()
-        self._signal_kind[sig] = data[0]
         # 切换语义后旧的含义/档序号/轴一律作废，避免把旧标签带进新类型
         for key, ann in list(self._annotations.items()):
             if key[0] == sig:
@@ -975,8 +1031,12 @@ class SignalPickerPanel(QWidget):
         return out
 
     def is_continuous_signal(self, signal: str) -> bool:
-        meta = self._signal_meta(signal)
-        return bool(meta is not None and meta.is_continuous)
+        """信号是否按连续量处理（默认连续，用户在值类型列改成离散才为 False）。"""
+        return signal not in self._discrete
+
+    def discrete_signals(self) -> list[str]:
+        """用户声明为「离散」的信号名列表（供配置保存/引擎决定输出列）。"""
+        return sorted(self._discrete)
 
     def continuous_label(self, signal: str) -> str:
         """连续量信号在「含义」列填的文本（如 温度）；不可在下拉里改。"""
@@ -1017,7 +1077,7 @@ class SignalPickerPanel(QWidget):
         self._refresh_combo_items()
 
     def apply_config(self, cfg) -> None:
-        """导入用户主动选择的配置：恢复值语义、通道角色与连续量标签。"""
+        """导入用户主动选择的配置：恢复值语义、通道角色与连续/离散声明。"""
         self._annotations = {}
         for v in cfg.values:
             self._annotations[(v.signal, value_key(v.value))] = {
@@ -1035,7 +1095,14 @@ class SignalPickerPanel(QWidget):
                 "axis": "",
                 "is_failure": False,
             }
-        wanted = {v.signal for v in cfg.values} | set(getattr(cfg, "signal_labels", {}))
+        self._discrete = set(getattr(cfg, "discrete_signals", ()) or ())
+        # 兼容旧配置：已逐值标注但未声明离散的信号按离散处理
+        self._discrete.update(v.signal for v in cfg.values)
+        wanted = (
+            {v.signal for v in cfg.values}
+            | set(getattr(cfg, "signal_labels", {}))
+            | set(self._discrete)
+        )
         self._updating = True
         try:
             for i in range(self.tree.topLevelItemCount()):
@@ -1043,10 +1110,15 @@ class SignalPickerPanel(QWidget):
                 name = item.data(0, Qt.ItemDataRole.UserRole) or item.text(0)
                 if name in wanted:
                     item.setCheckState(0, Qt.CheckState.Checked)
+                combo = self.tree.itemWidget(item, TREE_CONT_COL)
+                if isinstance(combo, QComboBox):
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(1 if name in self._discrete else 0)
+                    combo.blockSignals(False)
         finally:
             self._updating = False
 
-        self._ensure_signals_loaded(wanted)
+        self._load_signal_values(wanted)
         self._axis_enabled = any(bool(v.axis) for v in cfg.values)
         idx = self.axis_header_combo.findData(self._axis_enabled)
         self.axis_header_combo.blockSignals(True)
