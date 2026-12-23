@@ -16,7 +16,7 @@
 ## 一、当前状态（2026-12-23）
 
 - 源码已整理到本仓库；项目名统一为 **ShiftScope**（Python 包名/导入名保持 `shiftscope`）。
-- 回归：`83 passed`（已编译 C 扩展且本地数据齐全时）。未编译 C 扩展时 ASC 大文件对照测试会自动 skip。
+- 回归：`84 passed`（已编译 C 扩展且本地数据齐全时）。未编译 C 扩展时 ASC 大文件对照测试会自动 skip。
 - 真实测试数据已归入 `tests/data/`，见 [tests/data/README.md](tests/data/README.md)。
 - Windows 打包：2026-12-21 曾构建过 `ShiftScope-Windows-x64.zip`（onedir，1121 个文件，
   `ShiftScope.exe` 约 12.6MB，未入库）。该包早于 12-22/23 的性能与功能改动；
@@ -131,7 +131,7 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-当前基线：**71 passed**（本机已编译 C 扩展、测试数据已解压）。
+当前基线：**84 passed**（本机已编译 C 扩展、测试数据已解压）。
 没有 C 扩展时 ASC 大文件逐帧对照测试会 skip，其余测试仍可运行。
 
 真实数据位置与压缩策略见 [tests/data/README.md](tests/data/README.md)。
