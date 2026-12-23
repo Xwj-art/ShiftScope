@@ -508,11 +508,14 @@ def test_signals_shared_across_files_and_file_checkbox(qapp):
     win._on_loaded(bundle)
     assert win._file_list.count() == 2
     win._file_list.item(0).setCheckState(win._file_list.item(0).checkState().Unchecked)
-    assert win.selected_paths() == ["second.csv"]
+    # 路径统一规范为绝对路径（QFileDialog 的 / 与 Recording.file 的 \ 必须一致）
+    assert win.selected_paths() == [os.path.abspath("second.csv")]
     win._set_all_files_checked(False)
     assert win.selected_paths() == []
     win._set_all_files_checked(True)
-    assert win.selected_paths() == ["fake.csv", "second.csv"]
+    assert win.selected_paths() == [
+        os.path.abspath("fake.csv"), os.path.abspath("second.csv")
+    ]
     win.close()
 
 
@@ -664,7 +667,7 @@ def test_load_button_only_loads_checked_files(qapp):
     win._sync_file_list()
     win._file_list.item(1).setCheckState(win._file_list.item(1).checkState().Unchecked)
     win._load_checked_files()
-    assert called == [(["a.csv"], False)]
+    assert called == [([os.path.abspath("a.csv")], False)]
 
     # 加载完成不能把列表重置成“只剩已加载文件”，也不能把取消勾选改回勾选
     b = make_bundle()
@@ -673,7 +676,7 @@ def test_load_button_only_loads_checked_files(qapp):
     win._on_loaded(DataBundle([rec_a]))
     assert win._file_list.count() == 2
     assert win._file_list.item(1).checkState() == win._file_list.item(1).checkState().Unchecked
-    assert win._loaded_paths == {"a.csv"}
+    assert win._loaded_paths == {os.path.abspath("a.csv")}
     win.close()
 
 
@@ -929,4 +932,90 @@ def test_viz_toolbar_two_rows_no_crowding(qapp):
     # 状态标签与重置按钮不在同一水平行（分属不同行布局）
     assert hasattr(viz, "total_chk")
     assert viz.total_chk.text() == "总时间"
+    win.close()
+
+
+def test_file_paths_from_dialog_normalized_and_loads_merge(qapp):
+    """QFileDialog 的 C:/a/b 与 Recording.file 的 C:\\a\\b 必须视为同一文件。
+
+    回归：点击「加载文件」后同一批 7 个文件被追加成了 14 个，勾选路径永远对不上
+    _loaded_paths，运行分析前被「还有文件未加载」卡住。
+    """
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import DataBundle, Recording
+
+    base = make_bundle().recordings[0]
+
+    def rec_at(path):
+        return Recording(path, "csv", base.catalog, series=dict(base._cache))
+
+    a = os.path.abspath("a.csv")
+    b = os.path.abspath("b.csv")
+    c = os.path.abspath("c.csv")
+    win = MainWindow()
+    # 模拟文件对话框返回正斜杠路径
+    win._paths = [a.replace("\\", "/"), b.replace("\\", "/")]
+    win._sync_file_list()
+    assert [win._file_list.item(i).text() for i in range(2)] == [a, b]
+
+    win._on_loaded(DataBundle([rec_at(a), rec_at(b)]))
+    assert win._file_list.count() == 2  # 不能 2 → 4
+    assert win._loaded_paths == {a, b}
+    assert [os.path.basename(p) for p in win.selected_paths()] == ["a.csv", "b.csv"]
+
+    # 再次「加载文件」（同路径）不应重复、不应丢数据
+    win._on_loaded(DataBundle([rec_at(a), rec_at(b)]))
+    assert win._file_list.count() == 2
+    assert len(win._bundle.recordings) == 2
+
+    # 追加加载 c 时保留已加载的 a/b（增量合并，而不是整包替换）
+    win._on_loaded(DataBundle([rec_at(c)]))
+    assert win._file_list.count() == 3
+    assert {os.path.basename(r.file) for r in win._bundle.recordings} == {
+        "a.csv", "b.csv", "c.csv"
+    }
+    assert win._loaded_paths == {a, b, c}
+
+    # 同路径重载：替换 Recording 而不是重复追加
+    win._on_loaded(DataBundle([rec_at(b)]))
+    assert len(win._bundle.recordings) == 3
+
+    # 取消勾选只影响分析输入，不丢 bundle 数据
+    for i in range(win._file_list.count()):
+        item = win._file_list.item(i)
+        if item.text() == c:
+            item.setCheckState(item.checkState().Unchecked)
+    assert {os.path.basename(r.file) for r in win._selected_bundle().recordings} == {
+        "a.csv", "b.csv"
+    }
+    win.close()
+
+
+def test_phase_threshold_spins_drive_abnormal_config(qapp):
+    """顶部三阶段阈值：摘档/调速/进档填完即写入通道级异常阈值，并随配置回读。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    assert list(win._phase_spins) == ["摘档", "调速", "进档"]
+    win.set_bundle(make_bundle())
+    win.picker.set_all_checked(True)
+    _annotate_standard(win.picker)
+    _wire_channel(win.picker)
+    for label, val in (("摘档", 420.0), ("调速", 505.0), ("进档", 305.0)):
+        win._phase_spins[label].setValue(val)
+    cfg = win.build_config()
+    assert cfg.channels[0].abnormal_thresholds_ms == {
+        "摘档": 420.0, "调速": 505.0, "进档": 305.0
+    }
+    # 0 表示不判定：不写入该阶段阈值
+    win._phase_spins["摘档"].setValue(0.0)
+    cfg2 = win.build_config()
+    assert "摘档" not in cfg2.channels[0].abnormal_thresholds_ms
+    # 导入配置后回填到三个输入框
+    win._phase_spins["摘档"].setValue(0.0)
+    win._phase_spins["调速"].setValue(0.0)
+    win._phase_spins["进档"].setValue(0.0)
+    win._apply_config(cfg)
+    assert win._phase_spins["调速"].value() == 505.0
+    assert win._phase_spins["进档"].value() == 305.0
     win.close()

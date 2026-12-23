@@ -316,3 +316,85 @@ def test_discrete_signals_config_drives_columns():
     )
     got = {sig: is_cont for sig, _disp, is_cont, _is_gear in _other_signals(cfg)}
     assert got == {"A": False, "B": True}
+
+
+def test_phase_thresholds_from_channel_config_mark_abnormal():
+    """通道级阶段阈值（顶部三阶段输入框写入的 abnormal_thresholds_ms）参与异常判定。"""
+    from shiftscope.engine import DefaultEngine
+
+    bundle, cfg = _bundle_with_phase()
+    cfg.channels[0].abnormal_thresholds_ms = {"进档": 50.0}
+    result = DefaultEngine().analyze(bundle, cfg)
+    abnormal = [a for ev in result.events for a in ev.abnormal]
+    assert any("进档" in a and "> 50ms" in a for a in abnormal), abnormal
+
+    # 阈值调大后不再报异常
+    cfg.channels[0].abnormal_thresholds_ms = {"进档": 5000.0}
+    result2 = DefaultEngine().analyze(bundle, cfg)
+    assert not any("进档" in a for ev in result2.events for a in ev.abnormal)
+
+
+def test_continuous_other_signal_not_segmented_or_warned():
+    """连续量「其他信号」只按段取首值，不逐值分段、不产生 UNLABELLED_VALUE 噪音。"""
+    from shiftscope.core import KIND_PHASE
+    from shiftscope.engine import DefaultEngine
+
+    bundle, cfg = _bundle_with_phase()
+    result = DefaultEngine().analyze(bundle, cfg)
+    assert result.segments, "阶段段仍应正常产出"
+    assert all(s.kind == KIND_PHASE for s in result.segments)
+    assert all(s.source_signal != "Spd" for s in result.segments)
+    assert not any(
+        i.code == "UNLABELLED_VALUE" and i.context.get("signal") == "Spd"
+        for i in result.issues
+    )
+
+
+def test_value_range_signal_not_in_channel_roles_is_checked():
+    """数值范围异常引用的信号即使不在通道角色里，也要加载并参与判定。"""
+    from shiftscope.engine import DefaultEngine
+
+    bundle, cfg = _bundle_with_phase()
+    # Spd 不放进 other_signals，只配数值范围异常
+    cfg.channels[0].other_signals = []
+    cfg.channels[0].abnormal_value_ranges = {"Spd": (None, 1200.0)}
+    result = DefaultEngine().analyze(bundle, cfg)
+    assert any("Spd" in a and "max" in a for ev in result.events for a in ev.abnormal)
+
+
+def test_can_message_cache_reused_for_same_message_signals(monkeypatch):
+    """同一报文的多个信号只解码一次；缓存结果与不缓存路径完全一致。"""
+    import numpy as np
+
+    from shiftscope.ingest import open_any
+    from shiftscope.ingest import can_source as cs
+
+    p = _blf_path()
+    dbc = DATA_ROOT / "dbc" / "T1项目CAN通讯矩阵V4.5-MTCU.dbc"
+    if not p or not dbc.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    dbc = str(dbc)
+    names = ("ETC2_T1_TrsmCurrGr", "ETC2_T1_TrsmSeldGr")
+
+    calls = []
+    orig = cs._CanSignalLoader._decode_unique_frames
+
+    def wrapped(self, fid):
+        calls.append(fid)
+        return orig(self, fid)
+
+    monkeypatch.setattr(cs._CanSignalLoader, "_decode_unique_frames", wrapped)
+    rec = open_any(p, dbc_paths=[dbc]).recordings[0]
+    a = rec.get(names[0])
+    b = rec.get(names[1])
+    assert calls and len(calls) == 1, "同报文第二个信号应复用缓存，不再解码"
+    assert len(a) and len(b)
+    assert 418383107 in rec._loader._msg_cache
+
+    # 关闭缓存走原路径，结果必须逐值一致
+    ref = open_any(p, dbc_paths=[dbc]).recordings[0]
+    ref._loader._CACHE_MAX_CELLS = 0
+    for name, got in zip(names, (a, b)):
+        exp = ref.get(name)
+        assert np.array_equal(got.t, exp.t)
+        assert np.array_equal(got.v, exp.v)

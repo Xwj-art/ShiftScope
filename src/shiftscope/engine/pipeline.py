@@ -13,6 +13,7 @@ from shiftscope.core import (
     ChannelConfig,
     DataBundle,
     EngineConfig,
+    KIND_PHASE,
     Recording,
     ShiftEvent,
     merge_signal_metas,
@@ -49,6 +50,7 @@ def _channel_signals(ch: ChannelConfig) -> list[str]:
         ch.target_gear_signal,
         ch.state_signal,
         *ch.other_signals,
+        *ch.abnormal_value_ranges,
     ]
     return [n for n in dict.fromkeys(names) if n]
 
@@ -119,10 +121,23 @@ class DefaultEngine:
                             {"file": rec.file, "channel": ch.name, "signal": name},
                         )
                     )
+            # 只有标注过「阶段」值的信号才可能产出阶段段；其余信号（档位/连续量/
+            # 普通其他量）既不进入事件，也不进入两张表。过去对通道的全部信号逐值
+            # 分段会让温度/转速等连续量产生数万条无用段和 UNLABELLED_VALUE 告警，
+            # 因此这里只对阶段信号分段，并只保留阶段段。
+            phase_signals = {
+                v.signal for v in config.values if v.kind == KIND_PHASE
+            }
             segs = []
             for name, s in series.items():
+                if name not in phase_signals:
+                    continue
                 segs.extend(
-                    semantic_segments(rec.file, ch.name, name, s, target, current, config, resolver)
+                    seg
+                    for seg in semantic_segments(
+                        rec.file, ch.name, name, s, target, current, config, resolver
+                    )
+                    if seg.kind == KIND_PHASE
                 )
             # 其他信号（当前档/目标档/other_signals）在每段 t0 时刻的值（分段统计附加列）
             other_names = [ch.current_gear_signal, ch.target_gear_signal, *ch.other_signals]

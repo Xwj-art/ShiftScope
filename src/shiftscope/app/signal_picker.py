@@ -387,6 +387,18 @@ class SignalPickerPanel(QWidget):
         self._rebuild_values_table()
         self._refresh_combo_items()
 
+    def clear_bundle(self) -> None:
+        """清空当前数据（删除全部文件后）：只重置数据相关区域，保留用户标注。"""
+        self._bundle = None
+        self._merged_metas = {}
+        self._updating = True
+        try:
+            self.tree.clear()
+            self.values_table.setRowCount(0)
+        finally:
+            self._updating = False
+        self._refresh_combo_items()
+
     def _make_continuity_combo(self, name: str) -> QComboBox:
         """信号列表的「值类型」下拉：连续（默认）/ 离散，2 选 1。"""
         combo = QComboBox()

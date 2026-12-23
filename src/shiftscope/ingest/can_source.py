@@ -187,6 +187,12 @@ class _CanSignalLoader:
     只保存 numpy 数组与普通字典，可 pickle：多进程加载返回主进程后仍可用。
     """
 
+    #: 只缓存「信号数不多」的报文解码结果（唯一帧×信号矩阵），防止 250+ 信号的
+    #: 大报文（如 TCU 状态帧）把上百 MB 长期留在内存里。
+    _CACHE_MAX_SIGNALS = 64
+    _CACHE_MAX_CELLS = 120_000  # 矩阵元素上限（约 1 MB / 报文）
+    _CACHE_MAX_MESSAGES = 2
+
     def __init__(
         self, source: str, dbc_paths: list[str],
         fids: np.ndarray, timestamps: np.ndarray, datas: np.ndarray, dlen: np.ndarray,
@@ -201,6 +207,9 @@ class _CanSignalLoader:
         self._dlen = dlen
         self._spans = spans              # fid → (start, end, count, t_min, t_max)
         self._index = index              # 导出信号名 → (fid, DBC 信号名, 单位)
+        # fid → (t, loc, signal_names, 唯一帧解码矩阵)。同报文的多个信号只需
+        # 解码一次（如 ETC2_CurrentGear 与 ETC2_TargetGear 同属 ETC2_TCU1）。
+        self._msg_cache: dict[int, tuple] = {}
 
     def __call__(self, name: str) -> SignalSeries:
         fid, sig_name, unit = self._index[name]  # KeyError → UnknownSignalError
@@ -208,18 +217,88 @@ class _CanSignalLoader:
         return SignalSeries(name, t, v, unit=unit, source=self._source)
 
     def _decode(self, fid: int, sig_name: str):
-        """解码指定报文的全部帧并抽出单个信号：去重后只对唯一帧调 cantools。"""
+        """解码指定报文的全部帧并抽出单个信号：去重后只对唯一帧调 cantools。
+
+        同一报文的第二个信号直接复用已解码的唯一帧矩阵，不再重复解析帧。
+        """
+        cached = self._msg_cache.get(fid)
+        if cached is not None:
+            return self._column_from_matrix(cached, sig_name)
+
+        built = self._decode_unique_frames(fid)
+        if built is None:
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+        t, loc, decoded, message = built
+
+        if (len(message.signals) <= self._CACHE_MAX_SIGNALS
+                and len(decoded) * len(message.signals) <= self._CACHE_MAX_CELLS):
+            names = [sig.name for sig in message.signals]
+            mat = np.full((len(decoded), len(names)), np.nan, dtype=np.float64)
+            col_of = {name: i for i, name in enumerate(names)}
+            for ui, dd in enumerate(decoded):
+                if not dd:
+                    continue
+                for nm, val in dd.items():
+                    j = col_of.get(nm)
+                    if j is None:
+                        continue
+                    try:
+                        mat[ui, j] = float(val)
+                    except (TypeError, ValueError):
+                        pass
+            entry = (t, loc, names, mat)
+            if len(self._msg_cache) >= self._CACHE_MAX_MESSAGES:
+                self._msg_cache.pop(next(iter(self._msg_cache)))
+            self._msg_cache[fid] = entry
+            return self._column_from_matrix(entry, sig_name)
+
+        # 信号很多的大报文：只构造本次请求的那一列，不缓存整张矩阵
+        try:
+            col = np.array(
+                [
+                    dd[sig_name] if (dd is not None and sig_name in dd) else np.nan
+                    for dd in decoded
+                ],
+                dtype=np.float64,
+            )
+        except (TypeError, ValueError):
+            col = np.empty(len(decoded), dtype=np.float64)
+            for i, dd in enumerate(decoded):
+                try:
+                    col[i] = (
+                        float(dd[sig_name])
+                        if (dd is not None and sig_name in dd)
+                        else np.nan
+                    )
+                except (TypeError, ValueError):
+                    col[i] = np.nan
+        v = col[loc]
+        ok = ~np.isnan(v)
+        t_ok, v_ok = sort_and_dedupe(t[ok], v[ok])
+        return t_ok, v_ok.astype(np.float64, copy=False)
+
+    @staticmethod
+    def _column_from_matrix(cached, sig_name: str):
+        t, loc, names, mat = cached
+        j = names.index(sig_name)
+        v = mat[:, j][loc]
+        ok = ~np.isnan(v)
+        t_ok, v_ok = sort_and_dedupe(t[ok], v[ok])
+        return t_ok, v_ok.astype(np.float64, copy=False)
+
+    def _decode_unique_frames(self, fid: int):
+        """去重后只对唯一帧调 cantools，返回 (t, loc, decoded, message)。"""
         span = self._spans.get(fid)
         if span is None:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+            return None
         s0, s1 = span[0], span[1]
         if s1 <= s0:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+            return None
         t = self._timestamps[s0:s1]
         lens = self._dlen[s0:s1].astype(np.int64)
         width = int(lens.max())
         if width <= 0:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+            return None
         d = self._datas[s0:s1, :width]
         mask = np.arange(width)[None, :] < lens[:, None]
         payload = np.where(mask, d, 0).astype(np.uint8)
@@ -248,29 +327,7 @@ class _CanSignalLoader:
                 decoded.append(message.decode(raw, decode_choices=False))
             except Exception:
                 decoded.append(None)
-        try:
-            col = np.array(
-                [
-                    dd[sig_name] if (dd is not None and sig_name in dd) else np.nan
-                    for dd in decoded
-                ],
-                dtype=np.float64,
-            )
-        except (TypeError, ValueError):
-            col = np.empty(len(decoded), dtype=np.float64)
-            for i, dd in enumerate(decoded):
-                try:
-                    col[i] = (
-                        float(dd[sig_name])
-                        if (dd is not None and sig_name in dd)
-                        else np.nan
-                    )
-                except (TypeError, ValueError):
-                    col[i] = np.nan
-        v = col[loc]
-        ok = ~np.isnan(v)
-        t_ok, v_ok = sort_and_dedupe(t[ok], v[ok])
-        return t_ok, v_ok.astype(np.float64, copy=False)
+        return t, loc, decoded, message
 
 
 def _group_frames(fids, timestamps, datas, dlen):

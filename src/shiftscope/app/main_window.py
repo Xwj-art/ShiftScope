@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -50,11 +51,40 @@ THRESHOLD_FIELDS: tuple[tuple[str, str, int, str], ...] = (
     ("min_shift_ms", "最短换挡 (ms)", 1, "短于此值的换挡只提示、不丢弃（min_shift_ms）"),
     ("min_phase_ms", "最短阶段 (ms)", 1, "短于此值的阶段只提示、不丢弃（min_phase_ms）"),
     ("glitch_ms", "毛刺过滤 (ms)", 1, "短于此值的段当作毛刺丢弃（glitch_ms）"),
-    ("max_phase_ms", "阶段上限 (ms)", 1, "阶段时长汇总过滤上限（max_phase_ms）"),
     ("gap_threshold_s", "采样缺口 (s)", 3, "采样间隔超此值算时间缺口（gap_threshold_s）"),
 )
 
 _DBC_SUFFIXES = (".blf", ".asc")  # 这两种格式必须选择 DBC（契约 §4）
+
+# 阶段时长阈值（ms）：直接填「摘档/调速/进档」三个阶段，时长超过阈值即记入异常项。
+PHASE_THRESHOLD_LABELS: tuple[str, ...] = ("摘档", "调速", "进档")
+
+
+def _abs_path(path: str) -> str:
+    """规范成绝对路径（统一分隔符）；文件列表与 Recording.file 必须用同一形式。
+
+    QFileDialog 在 Windows 返回 ``C:/a/b.blf``，而 ingest 的 Recording.file 是
+    ``os.path.abspath``（``C:\\a\\b.blf``）。若直接比较/去重，同一文件会被当成
+    两个文件：文件列表 7→14，并且「已加载」永远对不上勾选路径。
+    """
+    return os.path.normpath(os.path.abspath(os.fspath(path)))
+
+
+def _path_key(path: str) -> str:
+    """路径比较键：Windows 下大小写不敏感。"""
+    return os.path.normcase(_abs_path(path))
+
+
+def _merge_paths(existing: list[str], new: list[str]) -> list[str]:
+    """按路径键追加去重，保留已有顺序。"""
+    out = list(existing)
+    seen = {_path_key(p) for p in out}
+    for p in new:
+        key = _path_key(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(_abs_path(p))
+    return out
 
 
 def _fmt_cell(value) -> str:
@@ -171,8 +201,10 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "选择数据文件", "", self._file_filter())
         if not paths:
             return
+        paths = list(dict.fromkeys(_abs_path(p) for p in paths))
         # 再次选择是追加：只加载本次新选的文件，不动已取消勾选的旧文件
-        fresh = [p for p in paths if p not in self._paths]
+        known = {_path_key(p) for p in self._paths}
+        fresh = [p for p in paths if _path_key(p) not in known]
         if not fresh:
             self.statusBar().showMessage("所选文件已在列表中，未重复加载。")
             return
@@ -182,6 +214,7 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "选择 DBC 文件", "", "DBC 文件 (*.dbc)")
         if not paths:
             return
+        paths = list(dict.fromkeys(_abs_path(p) for p in paths))
         self._dbc_paths = list(paths)
         self._dbc_label.setText(f"DBC：已选 {len(paths)} 个")
         # 只有当前勾选的数据文件里含需要 DBC 的格式（BLF/ASC）时才重载。
@@ -218,15 +251,16 @@ class MainWindow(QMainWindow):
     def _sync_file_list(self) -> None:
         """重建文件列表但保留每个文件的勾选状态。"""
         states = {
-            self._file_list.item(i).text(): self._file_list.item(i).checkState()
+            _path_key(self._file_list.item(i).text()): self._file_list.item(i).checkState()
             for i in range(self._file_list.count())
         }
-        paths = list(dict.fromkeys(self._paths))
+        paths = list(dict.fromkeys(_abs_path(p) for p in self._paths))
+        self._paths = paths
         self._file_list.clear()
         for path in paths:
             item = QListWidgetItem(path, self._file_list)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(states.get(path, Qt.CheckState.Checked))
+            item.setCheckState(states.get(_path_key(path), Qt.CheckState.Checked))
 
     def open_files(self, paths: list[str], *, update_master: bool = True) -> None:
         """加载指定文件（后台线程调 ingest.open_many）。
@@ -237,9 +271,9 @@ class MainWindow(QMainWindow):
         if self._load_worker is not None and self._load_worker.isRunning():
             self._show_error("任务进行中", "正在加载文件，请稍候。")
             return
-        load_paths = list(dict.fromkeys(paths))
+        load_paths = list(dict.fromkeys(_abs_path(p) for p in paths))
         if update_master:
-            self._paths = list(dict.fromkeys([*self._paths, *load_paths]))
+            self._paths = _merge_paths(self._paths, load_paths)
         self._sync_file_list()
         if not load_paths:
             self._open_status.setText("请至少勾选一个数据文件。")
@@ -275,19 +309,31 @@ class MainWindow(QMainWindow):
     def _on_loaded(self, bundle) -> None:
         self._open_progress.setValue(100)
         self._open_progress.hide()
-        self.set_bundle(bundle)
-        names = bundle.all_signal_names()
-        loaded = [rec.file for rec in bundle.recordings]
-        self._loaded_paths = set(loaded)
+        from shiftscope.core import DataBundle
+
+        loaded = list(dict.fromkeys(_abs_path(rec.file) for rec in bundle.recordings))
+        # 增量加载/重载 DBC 时不能丢掉之前已加载的文件：同路径的新 Recording 替换旧
+        # 的，其余旧 Recording 保留，再把结果灌回 picker（勾选与标注会保留）。
+        new_keys = {_path_key(rec.file) for rec in bundle.recordings}
+        kept: list = []
+        if self._bundle is not None:
+            kept = [rec for rec in self._bundle.recordings
+                    if _path_key(rec.file) not in new_keys]
+        merged = DataBundle([*kept, *bundle.recordings])
+        self.set_bundle(merged)
+        names = merged.all_signal_names()
+        self._loaded_paths |= set(loaded)
         if not self._paths:  # 测试/脚本直接调 set_bundle 后走 _on_loaded 的情况
-            self._paths = list(dict.fromkeys(loaded))
+            self._paths = list(loaded)
         else:
-            self._paths = list(dict.fromkeys([*self._paths, *loaded]))
+            self._paths = _merge_paths(self._paths, loaded)
         self._sync_file_list()
         selected = self.selected_paths()
-        pending = [p for p in selected if p not in self._loaded_paths]
+        loaded_keys = {_path_key(p) for p in self._loaded_paths}
+        pending = [p for p in selected if _path_key(p) not in loaded_keys]
         msg = (
-            f"已加载 {len(loaded)} 个文件，共 {len(names)} 个信号；"
+            f"本次加载 {len(loaded)} 个文件，当前共 {len(merged.recordings)} 个已加载文件、"
+            f"{len(names)} 个信号；"
             f"文件列表 {len(self._paths)} 个，当前勾选 {len(selected)} 个。"
             "信号标注对所有已加载文件生效，文件只在输出表「文件」列区分。"
         )
@@ -312,16 +358,23 @@ class MainWindow(QMainWindow):
         if not removing:
             self.statusBar().showMessage("没有勾选的文件可删除。")
             return
-        self._paths = [p for p in self._paths if p not in removing]
-        self._loaded_paths -= removing
+        removing_keys = {_path_key(p) for p in removing}
+        self._paths = [p for p in self._paths if _path_key(p) not in removing_keys]
+        self._loaded_paths = {
+            p for p in self._loaded_paths if _path_key(p) not in removing_keys
+        }
         bundle = getattr(self, "_bundle", None)
         if bundle is not None:
-            kept = [rec for rec in bundle.recordings if rec.file not in removing]
+            kept = [
+                rec for rec in bundle.recordings
+                if _path_key(rec.file) not in removing_keys
+            ]
             if kept:
                 from shiftscope.core import DataBundle
                 self.set_bundle(DataBundle(kept))
             else:
                 self._bundle = None
+                self.picker.clear_bundle()
         self._sync_file_list()
         self._on_file_check_changed()
         self.statusBar().showMessage(f"已从列表删除 {len(removing)} 个文件。")
@@ -329,9 +382,11 @@ class MainWindow(QMainWindow):
     def _on_file_check_changed(self, _item=None) -> None:
         total = self._file_list.count()
         if not total:
+            self._open_status.setText("尚未加载数据文件")
             return
         selected = self.selected_paths()
-        pending = [p for p in selected if p not in self._loaded_paths]
+        loaded_keys = {_path_key(p) for p in self._loaded_paths}
+        pending = [p for p in selected if _path_key(p) not in loaded_keys]
         msg = (
             f"文件列表 {total} 个，当前勾选 {len(selected)} 个，"
             f"已加载 {len(self._loaded_paths)} 个；未勾选的文件不参与加载与分析。"
@@ -354,7 +409,11 @@ class MainWindow(QMainWindow):
         if self._file_list.count() == 0:  # 直接 set_bundle 的调用方（测试/脚本）
             return self._bundle
         selected = set(self.selected_paths())
-        recs = [r for r in self._bundle.recordings if r.file in selected]
+        selected_keys = {_path_key(p) for p in selected}
+        recs = [
+            r for r in self._bundle.recordings
+            if _path_key(r.file) in selected_keys
+        ]
         if not recs:
             raise ShiftScopeError("请至少勾选一个数据文件。")
         return DataBundle(recs)
@@ -398,7 +457,27 @@ class MainWindow(QMainWindow):
         page = QWidget(self)
         lay = QVBoxLayout(page)
 
-        # 阈值区：两列网格（3 行），减少纵向占用
+        # 阶段时长阈值：直接填摘档/调速/进档三个阶段；超过阈值即计入「异常项」（0=不判定）
+        ph_box = QGroupBox("阶段时长阈值 (ms)", page)
+        ph_grid = QGridLayout(ph_box)
+        ph_grid.setHorizontalSpacing(18)
+        ph_grid.setVerticalSpacing(6)
+        self._phase_spins: dict[str, QDoubleSpinBox] = {}
+        for i, label in enumerate(PHASE_THRESHOLD_LABELS):
+            spin = QDoubleSpinBox(ph_box)
+            spin.setRange(0.0, 1e6)
+            spin.setDecimals(1)
+            spin.setValue(0.0)
+            tip = f"{label}阶段耗时超过此值即计入「异常项」；0 表示不判定"
+            spin.setToolTip(tip)
+            lbl = QLabel(f"{label}阈值 (ms)", ph_box)
+            lbl.setToolTip(tip)
+            ph_grid.addWidget(lbl, 0, i * 2)
+            ph_grid.addWidget(spin, 0, i * 2 + 1)
+            self._phase_spins[label] = spin
+        lay.addWidget(ph_box)
+
+        # 通用阈值区：两列网格（3 行），减少纵向占用
         th_box = QGroupBox("阈值区", page)
         th_grid = QGridLayout(th_box)
         th_grid.setHorizontalSpacing(18)
@@ -422,7 +501,8 @@ class MainWindow(QMainWindow):
         ab_outer = QVBoxLayout()
         ab_outer.setContentsMargins(0, 0, 0, 0)
         tip = QLabel(
-            "标记换挡过程中的问题：阶段超时（某阶段耗时过长），或信号数值超出正常范围。",
+            "标记换挡过程中的问题：上方三阶段阈值对所有通道生效；"
+            "下表可按信号细化（优先级更高），或给信号设数值正常范围。",
             page,
         )
         tip.setWordWrap(True)
@@ -456,7 +536,7 @@ class MainWindow(QMainWindow):
         dur_row.addWidget(btn_del)
         dur_row.addStretch(1)
         dur_lay.addLayout(dur_row)
-        self._abnormal_tabs.addTab(tab_dur, "阶段时长阈值")
+        self._abnormal_tabs.addTab(tab_dur, "按信号细化阈值（可选）")
 
         # ---- 数值范围异常表 ----
         tab_rng = QWidget(self._abnormal_tabs)
@@ -672,6 +752,11 @@ class MainWindow(QMainWindow):
             ch.abnormal_thresholds_ms = dict(entry.get("global", {}))
             ch.abnormal_signal_thresholds = dict(entry.get("signal", {}))
             ch.abnormal_value_ranges = dict(ranges.get(ch.name, {}))
+            # 上方三阶段阈值：对所有通道生效；>0 时覆盖通道级的同名阶段阈值。
+            for label, spin in self._phase_spins.items():
+                val = float(spin.value())
+                if val > 0:
+                    ch.abnormal_thresholds_ms[label] = val
         cfg.validate()  # 不合法抛 ConfigError（ShiftScopeError 子类），由调用方弹窗
         return cfg
 
@@ -810,6 +895,16 @@ class MainWindow(QMainWindow):
         self.picker.apply_config(cfg)
         for attr, spin in self._spins.items():
             spin.setValue(float(getattr(cfg, attr)))
+        # 回填上方三阶段阈值（旧配置里只有 abnormal_thresholds_ms 时也能显示）
+        for label, spin in self._phase_spins.items():
+            vals = {
+                float(ch.abnormal_thresholds_ms.get(label, 0.0))
+                for ch in cfg.channels
+            }
+            vals.discard(0.0)
+            spin.blockSignals(True)
+            spin.setValue(max(vals) if vals else 0.0)
+            spin.blockSignals(False)
         self._load_abnormal_table(cfg)
         self.viz.set_config(cfg)
 
@@ -922,7 +1017,11 @@ class MainWindow(QMainWindow):
             self._show_error("任务进行中", "分析正在运行，请稍候。")
             return
         if self._file_list.count():
-            pending = [p for p in self.selected_paths() if p not in self._loaded_paths]
+            loaded_keys = {_path_key(p) for p in self._loaded_paths}
+            pending = [
+                p for p in self.selected_paths()
+                if _path_key(p) not in loaded_keys
+            ]
             if pending:
                 self._show_error(
                     "还有文件未加载",
