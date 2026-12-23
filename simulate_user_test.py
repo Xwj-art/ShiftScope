@@ -190,15 +190,9 @@ def main():
     win._steps.setCurrentRow(2)
     app.processEvents()
     snap(win, "08_参数设置", app)
-    win._add_abnormal_row()
-    tbl = win._abnormal_table
-    sc = tbl.cellWidget(0, 1)
-    sc.setCurrentIndex(sc.findData("GSEQve_e_GearShiftState"))
-    ph = tbl.cellWidget(0, 2)
-    ph.setCurrentIndex(ph.findData("摘档"))
-    tbl.cellWidget(0, 3).setValue(500.0)
+    win._phase_spins["摘档"].setValue(500.0)
     app.processEvents()
-    check("异常口径行可配置", tbl.cellWidget(0, 3).value() == 500.0)
+    check("阶段时长阈值可配置", win._phase_spins["摘档"].value() == 500.0)
     snap(win, "09_异常口径配置", app)
 
     print("\n=== ④ 运行与预览页 ===")

@@ -63,6 +63,7 @@ from shiftscope.core import (
     norm_value,
     value_key,
 )
+from .wheel_guard import install_wheel_guard
 
 NO_SELECTION = "（未选择）"
 
@@ -146,6 +147,7 @@ class SignalPickerPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        install_wheel_guard()
         self._channels: list[ChannelConfig] = []
         self._combos: dict[tuple[str, str], QComboBox] = {}
         self._state_combos: dict[str, QComboBox] = {}
@@ -157,6 +159,7 @@ class SignalPickerPanel(QWidget):
         self._bundle: DataBundle | None = None
         self._merged_metas: dict = {}
         self._updating = False
+        self._in_values_rebuild = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -235,6 +238,7 @@ class SignalPickerPanel(QWidget):
             "MDF3 枚举在这里显示真实数值码；CSV 字符串枚举没有码表时显示字符串本身。"
         )
         self.values_table.setAlternatingRowColors(True)
+        self.values_table.itemChanged.connect(self._on_value_item_changed)
         self.values_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.values_table.verticalHeader().setVisible(False)
         self.values_table.horizontalHeader().setSectionResizeMode(
@@ -596,25 +600,18 @@ class SignalPickerPanel(QWidget):
         return format_value(value)
 
     def _signal_roles(self) -> dict[str, str]:
+        # 以当前控件状态为准（self._channels 只是导入时的初始配置，规范化后会过期）
         roles: dict[str, set[str]] = {}
-        for ch in self._channels:
-            for sig, role in (
-                (ch.current_gear_signal, "当前档"),
-                (ch.target_gear_signal, "目标档"),
-                (ch.state_signal, "状态"),
-            ):
-                if sig:
-                    roles.setdefault(sig, set()).add(role)
-            for sig in ch.other_signals:
-                if sig:
-                    roles.setdefault(sig, set()).add("其他")
         for (ch_name, role), combo in self._combos.items():
-            current = combo.currentData() or combo.property("saved_value")
+            current = (
+                combo.currentData() if combo.count()
+                else combo.property("saved_value")
+            )
             if current:
                 label = "当前档" if role == "current_gear_signal" else "目标档"
                 roles.setdefault(current, set()).add(label)
         for combo in self._state_combos.values():
-            cur = combo.currentData()
+            cur = combo.currentData() if combo.count() else combo.property("saved_value")
             if cur:
                 roles.setdefault(cur, set()).add("状态")
         for lst in self._other_lists.values():
@@ -635,6 +632,150 @@ class SignalPickerPanel(QWidget):
             role = self.values_table.item(r, COL_ROLE)
             if sig is not None and role is not None:
                 role.setText(roles.get(sig.text(), "—"))
+
+    # ------------------------------------------------ 角色互斥与连续量自动归类
+    def _clear_signal_from_other_roles(
+        self, channel: str, name: str, keep=None
+    ) -> None:
+        """同一通道内一个信号只能占一个角色：把 name 从其他角色上清掉。"""
+        for role in ("current_gear_signal", "target_gear_signal"):
+            combo = self._combos.get((channel, role))
+            if (combo is not None and combo is not keep
+                    and combo.currentData() == name):
+                combo.blockSignals(True)
+                combo.setCurrentIndex(0)
+                combo.blockSignals(False)
+        state = self._state_combos.get(channel)
+        if (state is not None and state is not keep
+                and state.currentData() == name):
+            state.blockSignals(True)
+            state.setCurrentIndex(0)
+            state.blockSignals(False)
+        lst = self._other_lists.get(channel)
+        if lst is not None and lst is not keep:
+            touched = False
+            for i in range(lst.count()):
+                it = lst.item(i)
+                if it.text() == name and it.checkState() == Qt.CheckState.Checked:
+                    if not touched:
+                        lst.blockSignals(True)
+                        touched = True
+                    it.setCheckState(Qt.CheckState.Unchecked)
+            if touched:
+                lst.blockSignals(False)
+
+    def _on_role_combo_changed(self, channel: str, role: str, combo=None) -> None:
+        if self._updating:
+            return
+        name = combo.currentData() if combo is not None else None
+        if name:
+            self._clear_signal_from_other_roles(channel, name, keep=combo)
+        self._refresh_value_roles()
+
+    def _on_state_combo_changed(self, channel: str, combo=None) -> None:
+        if self._updating:
+            return
+        name = combo.currentData() if combo is not None else None
+        if name:
+            self._clear_signal_from_other_roles(channel, name, keep=combo)
+        self._refresh_value_roles()
+
+    def _on_other_list_item_changed(self, channel: str, lst, item) -> None:
+        if self._updating:
+            return
+        if item.checkState() == Qt.CheckState.Checked:
+            self._clear_signal_from_other_roles(channel, item.text(), keep=lst)
+        self._refresh_value_roles()
+
+    def _normalize_role_conflicts(self) -> None:
+        """导入配置/重建控件后兜底：同通道信号只保留优先级最高的一个角色
+        （当前档 > 目标档 > 状态 > 其他）。"""
+        for ch_name in list(self._other_lists):
+            used: set[str] = set()
+            for role in ("current_gear_signal", "target_gear_signal"):
+                combo = self._combos.get((ch_name, role))
+                if combo is None:
+                    continue
+                sig = combo.currentData()
+                if not sig:
+                    continue
+                if sig in used:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(0)
+                    combo.blockSignals(False)
+                else:
+                    used.add(sig)
+            state = self._state_combos.get(ch_name)
+            if state is not None:
+                sig = state.currentData()
+                if sig:
+                    if sig in used:
+                        state.blockSignals(True)
+                        state.setCurrentIndex(0)
+                        state.blockSignals(False)
+                    else:
+                        used.add(sig)
+            lst = self._other_lists.get(ch_name)
+            if lst is not None:
+                touched = False
+                for i in range(lst.count()):
+                    it = lst.item(i)
+                    if it.checkState() == Qt.CheckState.Checked and it.text() in used:
+                        if not touched:
+                            lst.blockSignals(True)
+                            touched = True
+                        it.setCheckState(Qt.CheckState.Unchecked)
+                if touched:
+                    lst.blockSignals(False)
+
+    def _auto_include_labelled_others(self) -> None:
+        """填了含义的连续量信号自动归入各通道「其他信号」（不占档位/状态角色）。
+
+        连续量信号只有一行「（连续值）」，用户填的「含义」就是它进入输出表的
+        显示名。以前填了含义但忘记勾「其他信号」时，它不会出现在任何输出列
+        （如电机扭矩缺少起始值/结束值两列）；这里把已填含义且未占其他角色的
+        连续量信号自动勾进「其他信号」。
+        """
+        labels = self.build_signal_labels()
+        if not labels or not self._other_lists:
+            return
+        changed = False
+        for ch_name, lst in self._other_lists.items():
+            role_sigs: set[str] = set()
+            for role in ("current_gear_signal", "target_gear_signal"):
+                combo = self._combos.get((ch_name, role))
+                if combo is not None and combo.currentData():
+                    role_sigs.add(combo.currentData())
+            state = self._state_combos.get(ch_name)
+            if state is not None and state.currentData():
+                role_sigs.add(state.currentData())
+            for sig in labels:
+                if sig in role_sigs:
+                    continue
+                for i in range(lst.count()):
+                    it = lst.item(i)
+                    if it.text() != sig:
+                        continue
+                    if it.checkState() != Qt.CheckState.Checked:
+                        lst.blockSignals(True)
+                        it.setCheckState(Qt.CheckState.Checked)
+                        lst.blockSignals(False)
+                        changed = True
+                    break
+        if changed:
+            self._refresh_value_roles()
+
+    def _on_value_item_changed(self, item) -> None:
+        if (self._updating or self._in_values_rebuild
+                or item is None or item.column() != COL_LABEL):
+            return
+        if not self._values_table_row_continuous(item.row()):
+            return
+        sig_item = self.values_table.item(item.row(), COL_SIGNAL)
+        label = item.text().strip()
+        if sig_item is None or not label or label == "/":
+            return
+        self._auto_include_labelled_others()
 
     def _rebuild_values_table(self) -> None:
         self._read_annotations()
@@ -704,8 +845,12 @@ class SignalPickerPanel(QWidget):
         progress.hide()
         progress.deleteLater()
 
-        self._apply_annotations_to_table()
-        self._apply_column_applicability()
+        self._in_values_rebuild = True
+        try:
+            self._apply_annotations_to_table()
+            self._apply_column_applicability()
+        finally:
+            self._in_values_rebuild = False
         self.values_table.setUpdatesEnabled(True)
         self.values_table.viewport().update()
         self._position_axis_header_combo()
@@ -1089,7 +1234,7 @@ class SignalPickerPanel(QWidget):
         self._refresh_combo_items()
 
     def apply_config(self, cfg) -> None:
-        """导入用户主动选择的配置：恢复值语义、通道角色与连续/离散声明。"""
+        """导入用户主动选择的配置：**先清空当前全部信号信息**，再只保留配置里的内容。"""
         self._annotations = {}
         for v in cfg.values:
             self._annotations[(v.signal, value_key(v.value))] = {
@@ -1115,13 +1260,23 @@ class SignalPickerPanel(QWidget):
             | set(getattr(cfg, "signal_labels", {}))
             | set(self._discrete)
         )
+        # 通道角色引用的信号（如没标语义的连续量/其他信号）也要保留勾选
+        for ch in cfg.channels:
+            for sig in (
+                ch.current_gear_signal, ch.target_gear_signal,
+                ch.state_signal, *ch.other_signals,
+            ):
+                if sig:
+                    wanted.add(sig)
         self._updating = True
         try:
             for i in range(self.tree.topLevelItemCount()):
                 item = self.tree.topLevelItem(i)
                 name = item.data(0, Qt.ItemDataRole.UserRole) or item.text(0)
-                if name in wanted:
-                    item.setCheckState(0, Qt.CheckState.Checked)
+                # 导入 = 完全替换：配置里没有的信号一律取消勾选（不改表里其它信号）
+                item.setCheckState(
+                    0, Qt.CheckState.Checked if name in wanted else Qt.CheckState.Unchecked
+                )
                 combo = self.tree.itemWidget(item, TREE_CONT_COL)
                 if isinstance(combo, QComboBox):
                     combo.blockSignals(True)
@@ -1141,8 +1296,16 @@ class SignalPickerPanel(QWidget):
         self.set_channels(cfg.channels)
         self.values_table.setRowCount(0)  # 防止 _rebuild 时读回旧表格覆盖导入值
         self._rebuild_values_table()
-        self._apply_annotations_to_table()
-        self._apply_column_applicability()
+        self._in_values_rebuild = True
+        try:
+            self._apply_annotations_to_table()
+            self._apply_column_applicability()
+        finally:
+            self._in_values_rebuild = False
+        # 每通道角色互斥；连续量已填含义的自动归入「其他信号」
+        self._normalize_role_conflicts()
+        self._auto_include_labelled_others()
+        self._refresh_value_roles()
 
     def add_channel(self, name: str | None = None) -> None:
         ch = ChannelConfig(name or f"通道{len(self._channels) + 1}")
@@ -1162,7 +1325,9 @@ class SignalPickerPanel(QWidget):
         self._add_role_combo(form, ch.name, "target_gear_signal", ch.target_gear_signal, "目标档信号")
         # 换挡状态信号：单选下拉
         state_combo = QComboBox(box)
-        state_combo.currentIndexChanged.connect(lambda *_: self._refresh_value_roles())
+        state_combo.currentIndexChanged.connect(
+            lambda *_, c=state_combo, name=ch.name: self._on_state_combo_changed(name, c)
+        )
         self._state_combos[ch.name] = state_combo
         if ch.state_signal:
             state_combo.setProperty("saved_value", ch.state_signal)
@@ -1171,7 +1336,9 @@ class SignalPickerPanel(QWidget):
         lst = QListWidget(box)
         lst.setMaximumHeight(90)
         lst.setProperty("saved_values", list(ch.other_signals))
-        lst.itemChanged.connect(lambda *_: self._refresh_value_roles())
+        lst.itemChanged.connect(
+            lambda it, c=ch.name, w=lst: self._on_other_list_item_changed(c, w, it)
+        )
         self._other_lists[ch.name] = lst
         form.addRow("其他信号（可多选，如温度/扭矩）", lst)
         btn = QPushButton("删除本通道", box)
@@ -1194,7 +1361,9 @@ class SignalPickerPanel(QWidget):
 
     def _add_role_combo(self, form, channel, role, selected, label) -> QComboBox:
         combo = QComboBox()
-        combo.currentIndexChanged.connect(lambda *_: self._refresh_value_roles())
+        combo.currentIndexChanged.connect(
+            lambda *_, c=combo, ch=channel, r=role: self._on_role_combo_changed(ch, r, c)
+        )
         self._combos[(channel, role)] = combo
         form.addRow(label, combo)
         if selected:
@@ -1213,7 +1382,10 @@ class SignalPickerPanel(QWidget):
     def _refresh_combo_items(self) -> None:
         names = self.checked_names()
         for combo in self._combos.values():
-            current = combo.currentData() or combo.property("saved_value")
+            current = (
+                combo.currentData() if combo.count()
+                else combo.property("saved_value")
+            )
             combo.blockSignals(True)
             combo.clear()
             combo.addItem(NO_SELECTION, None)
@@ -1223,7 +1395,10 @@ class SignalPickerPanel(QWidget):
             combo.setCurrentIndex(idx if idx >= 0 else 0)
             combo.blockSignals(False)
         for combo in self._state_combos.values():
-            current = combo.currentData() or combo.property("saved_value")
+            current = (
+                combo.currentData() if combo.count()
+                else combo.property("saved_value")
+            )
             combo.blockSignals(True)
             combo.clear()
             combo.addItem(NO_SELECTION, None)

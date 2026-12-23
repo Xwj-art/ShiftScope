@@ -1,7 +1,7 @@
 {
   "schema": "shiftscope.config",
   "version": 1,
-  "saved_at": "2026-12-22T08:53:06",
+  "saved_at": "2026-12-24T00:11:13",
   "config": {
     "name": "未命名配置",
     "channels": [
@@ -11,6 +11,7 @@
         "target_gear_signal": "ETC2_T1_TrsmSeldGr",
         "state_signal": "TCU1_GSEQva_e_GearShiftStat",
         "other_signals": [
+          "M1_MG1IS1_MotActTrq",
           "M1_MG1IS1_MotActSpd"
         ],
         "abnormal_thresholds_ms": {},
@@ -191,6 +192,7 @@
       }
     ],
     "signal_labels": {
+      "M1_MG1IS1_MotActTrq": "电机扭矩",
       "M1_MG1IS1_MotActSpd": "电机转速"
     },
     "event_gap_s": 0.5,
@@ -199,6 +201,11 @@
     "min_phase_ms": 20.0,
     "max_phase_ms": 800.0,
     "gap_threshold_s": 2.0,
-    "abnormal_gear_pairs": []
+    "abnormal_gear_pairs": [],
+    "discrete_signals": [
+      "ETC2_T1_TrsmCurrGr",
+      "ETC2_T1_TrsmSeldGr",
+      "TCU1_GSEQva_e_GearShiftStat"
+    ]
   }
 }

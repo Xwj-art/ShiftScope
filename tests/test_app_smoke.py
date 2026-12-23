@@ -450,36 +450,16 @@ def test_channel_state_single_and_other_signals(qapp):
     win.close()
 
 
-def test_abnormal_table_channel_signal_phase(qapp):
-    """异常口径：通道 → 信号 → 含义 → 阈值，阈值控件常驻可见。"""
-    from PySide6.QtWidgets import QDoubleSpinBox
+def test_abnormal_detail_table_removed(qapp):
+    """按信号细化的阈值表已移除；只保留顶部三阶段阈值和数值范围异常。"""
     from shiftscope.app.main_window import MainWindow
-    from shiftscope.core import abnormal_key
 
     win = MainWindow()
-    win.set_bundle(make_bundle())
-    picker = win.picker
-    picker.set_all_checked(True)
-    _annotate_standard(picker)
-    _wire_channel(picker)
-    win._add_abnormal_row()
-    tbl = win._abnormal_table
-    assert tbl.columnCount() == 4
-    assert tbl.cellWidget(0, 0).currentText() == "通道1"
-    assert isinstance(tbl.cellWidget(0, 3), QDoubleSpinBox)
-    assert tbl.cellWidget(0, 3).isVisible() or tbl.cellWidget(0, 3).value() == 500.0
-    sig = tbl.cellWidget(0, 1)
-    assert "ETC7_OutGearStatus" in [sig.itemText(i) for i in range(sig.count())]
-    sig.setCurrentIndex(sig.findData("ETC7_OutGearStatus"))
-    ph = tbl.cellWidget(0, 2)
-    assert "摘档" in [ph.itemText(i) for i in range(ph.count())]
-    ph.setCurrentIndex(ph.findData("摘档"))
-    tbl.cellWidget(0, 3).setValue(500.0)
-    cfg = win.build_config()
-    assert cfg.channels[0].abnormal_thresholds_ms == {"摘档": 500.0}
-    assert cfg.channels[0].abnormal_signal_thresholds == {
-        abnormal_key("ETC7_OutGearStatus", "摘档"): 500.0
-    }
+    assert not hasattr(win, "_abnormal_table")
+    assert not hasattr(win, "_abnormal_tabs")
+    assert list(win._phase_spins) == ["摘档", "调速", "进档"]
+    # 数值范围异常仍保留
+    assert win._range_table.columnCount() == 4
     win.close()
 
 
@@ -624,8 +604,9 @@ def test_phase_default_is_unlabelled_and_preflight_warns(qapp):
     win.close()
 
 
-def test_continuous_signal_threshold_disabled(qapp):
-    """连续量信号没有离散阶段，异常口径行的含义/阈值必须禁用且不回读。"""
+def test_continuous_signal_label_auto_included_as_other(qapp):
+    """连续量填了「含义」后自动成为该通道的「其他信号」，输出两列（起始/结束值）。"""
+    from PySide6.QtCore import Qt
     from shiftscope.app.main_window import MainWindow
 
     win = MainWindow()
@@ -638,18 +619,12 @@ def test_continuous_signal_threshold_disabled(qapp):
     r = [i for i in range(t.rowCount()) if t.item(i, 0).text() == "Temp"][0]
     t.item(r, 5).setText("温度")
     lst = picker.other_list("通道1")
-    for i in range(lst.count()):
-        if lst.item(i).text() == "Temp":
-            lst.item(i).setCheckState(lst.item(i).checkState().Checked)
-
-    win._add_abnormal_row()
-    sig = win._abnormal_table.cellWidget(0, 1)
-    sig.setCurrentIndex(sig.findData("Temp"))
-    ph = win._abnormal_table.cellWidget(0, 2)
-    spin = win._abnormal_table.cellWidget(0, 3)
-    assert not ph.isEnabled()
-    assert not spin.isEnabled()
-    assert win._abnormal_from_table() == {}
+    item = next(lst.item(i) for i in range(lst.count()) if lst.item(i).text() == "Temp")
+    assert item.checkState() == Qt.CheckState.Checked
+    assert t.item(r, 1).text() == "其他"
+    cfg = win.build_config()
+    assert "Temp" in cfg.channels[0].other_signals
+    assert cfg.signal_labels["Temp"] == "温度"
     win.close()
 
 
@@ -742,20 +717,13 @@ def test_lazy_signal_loaded_only_when_marked_discrete(qapp):
 def test_config_export_import_roundtrip(qapp, tmp_path):
     """用户主动导出/导入配置：值语义、通道角色、阈值完整往返。"""
     from shiftscope.app.main_window import MainWindow
-    from shiftscope.core import abnormal_key
 
     win = MainWindow()
     win.set_bundle(make_bundle())
     win.picker.set_all_checked(True)
     _annotate_standard(win.picker)
     _wire_channel(win.picker)
-    win._add_abnormal_row()
-    tbl = win._abnormal_table
-    sig = tbl.cellWidget(0, 1)
-    sig.setCurrentIndex(sig.findData("ETC7_OutGearStatus"))
-    ph = tbl.cellWidget(0, 2)
-    ph.setCurrentIndex(ph.findData("摘档"))
-    tbl.cellWidget(0, 3).setValue(321.0)
+    win._phase_spins["摘档"].setValue(321.0)
     win._spins["glitch_ms"].setValue(7.5)
     cfg = win.build_config()
 
@@ -773,9 +741,8 @@ def test_config_export_import_roundtrip(qapp, tmp_path):
     assert cfg2.channels[0].state_signal == "ETC7_OutGearStatus"
     assert cfg2.channels[0].current_gear_signal == "ETC2_CurrentGear"
     assert cfg2.channels[0].target_gear_signal == "ETC2_TargetGear"
-    assert cfg2.channels[0].abnormal_signal_thresholds == {
-        abnormal_key("ETC7_OutGearStatus", "摘档"): 321.0
-    }
+    assert cfg2.channels[0].abnormal_thresholds_ms == {"摘档": 321.0}
+    assert win2._phase_spins["摘档"].value() == 321.0
     assert cfg2.glitch_ms == 7.5
     a = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg.values}
     b = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg2.values}
@@ -1019,3 +986,118 @@ def test_phase_threshold_spins_drive_abnormal_config(qapp):
     assert win._phase_spins["调速"].value() == 505.0
     assert win._phase_spins["进档"].value() == 305.0
     win.close()
+
+
+def _send_wheel(widget):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    ev = QWheelEvent(
+        QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    QApplication.sendEvent(widget, ev)
+
+
+def test_mouse_wheel_never_changes_combo_values(qapp):
+    """滚轮经过下拉框/数值框时不得改值（值类型、语义类型、角色、阈值都不能被滚轮改）。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    _mark_discrete(picker, "ETC7_OutGearStatus")
+    t = picker.values_table
+    r = _row_of(t, "ETC7_OutGearStatus", 1.0)
+    kind = t.cellWidget(r, 4)
+    assert kind.count() > 1
+    before = kind.currentIndex()
+    _send_wheel(kind)
+    assert kind.currentIndex() == before
+
+    # 信号树上的「值类型」下拉也不能被滚轮切换
+    item = next(
+        picker.tree.topLevelItem(i) for i in range(picker.tree.topLevelItemCount())
+        if picker.tree.topLevelItem(i).text(0) == "ETC7_OutGearStatus"
+    )
+    cont = picker.tree.itemWidget(item, 5)
+    before = cont.currentIndex()
+    _send_wheel(cont)
+    assert cont.currentIndex() == before
+
+    # 角色下拉、阶段阈值数值框同样不受滚轮影响
+    combo = picker.state_combo("通道1")
+    combo.setCurrentIndex(combo.findData("ETC7_OutGearStatus"))
+    before = combo.currentIndex()
+    _send_wheel(combo)
+    assert combo.currentIndex() == before
+    spin = win._phase_spins["摘档"]
+    spin.setValue(123.0)
+    _send_wheel(spin)
+    assert spin.value() == 123.0
+    win.close()
+
+
+def test_one_signal_can_only_hold_one_role(qapp):
+    """同通道内一个信号只能占一个角色：换角色时自动从旧角色上移除。"""
+    from PySide6.QtCore import Qt
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    win.set_bundle(make_bundle())
+    picker = win.picker
+    picker.set_all_checked(True)
+    _annotate_standard(picker)
+    _wire_channel(picker)
+    # 把 target 信号同时选成 state → 它必须从 target 上消失
+    state = picker.state_combo("通道1")
+    state.setCurrentIndex(state.findData("ETC2_TargetGear"))
+    assert state.currentData() == "ETC2_TargetGear"
+    assert picker.role_combo("通道1", "target_gear_signal").currentData() is None
+    # 再把它勾进「其他信号」→ 它必须从 state 上消失，角色列只显示「其他」
+    lst = picker.other_list("通道1")
+    it = next(lst.item(i) for i in range(lst.count()) if lst.item(i).text() == "ETC2_TargetGear")
+    it.setCheckState(Qt.CheckState.Checked)
+    assert picker.state_combo("通道1").currentData() is None
+    t = picker.values_table
+    r = _row_of(t, "ETC2_TargetGear", 1.0)
+    assert t.item(r, 1).text() == "其他"
+    win.close()
+
+
+def test_import_config_clears_previous_signal_state(qapp, tmp_path):
+    """导入配置前先清空当前所有信号勾选/标注/角色，只保留导入文件里的内容。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win1 = MainWindow()
+    win1.set_bundle(make_bundle())
+    win1.picker.set_all_checked(True)
+    _annotate_standard(win1.picker)
+    _wire_channel(win1.picker)
+    cfg = win1.build_config()
+    path = tmp_path / "only_standard.json"
+    MainWindow._write_config_file(path, cfg)
+
+    win2 = MainWindow()
+    win2.set_bundle(make_bundle())
+    p2 = win2.picker
+    p2.set_all_checked(True)  # 先把 5 个信号全部勾上、制造旧状态
+    p2.role_combo("通道1", "current_gear_signal").setCurrentIndex(
+        p2.role_combo("通道1", "current_gear_signal").findData("ETC7_InGearStatus")
+    )
+    assert win2.import_config_file(path) is True
+    assert set(p2.checked_names()) == {
+        "ETC2_TargetGear", "ETC2_CurrentGear", "ETC7_OutGearStatus"
+    }
+    ch = p2.build_channels()[0]
+    assert ch.current_gear_signal == "ETC2_CurrentGear"
+    assert ch.target_gear_signal == "ETC2_TargetGear"
+    assert ch.state_signal == "ETC7_OutGearStatus"
+    assert ch.other_signals == []
+    # 值目录只剩配置里 3 个离散信号的 2×3 行
+    assert p2.values_table.rowCount() == 6
+    win1.close()
+    win2.close()

@@ -40,6 +40,7 @@ from shiftscope.core import AnalysisResult, EngineConfig, ShiftScopeError, StatT
 from shiftscope.viz import VizPanel
 
 from .signal_picker import SignalPickerPanel
+from .wheel_guard import install_wheel_guard
 from .workers import AnalyzeWorker, ExportWorker, LoadWorker
 
 WINDOW_TITLE = "ShiftScope 换挡统计"
@@ -102,6 +103,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        install_wheel_guard()
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(1100, 720)
 
@@ -497,52 +499,17 @@ class MainWindow(QMainWindow):
             self._spins[attr] = spin
         lay.addWidget(th_box)
 
-        # 异常口径：一张 QTabWidget 切换两类规则，同一时刻只显示一张表
-        ab_outer = QVBoxLayout()
-        ab_outer.setContentsMargins(0, 0, 0, 0)
+        # 异常口径：只保留数值范围异常（按阶段时长的异常统一用上方三阶段阈值）
+        ab_box = QGroupBox("异常口径", page)
+        rng_lay = QVBoxLayout(ab_box)
         tip = QLabel(
             "标记换挡过程中的问题：上方三阶段阈值对所有通道生效；"
-            "下表可按信号细化（优先级更高），或给信号设数值正常范围。",
-            page,
+            "这里可给信号设置数值正常范围（事件窗口内越界即记入「异常项」）。",
+            ab_box,
         )
         tip.setWordWrap(True)
-        ab_outer.addWidget(tip)
-        self._abnormal_tabs = QTabWidget(page)
-
-        # ---- 阶段时长阈值表 ----
-        tab_dur = QWidget(self._abnormal_tabs)
-        dur_lay = QVBoxLayout(tab_dur)
-        dur_lay.setContentsMargins(4, 4, 4, 4)
-        self._abnormal_table = QTableWidget(0, 4, tab_dur)
-        self._abnormal_table.setHorizontalHeaderLabels(
-            ["通道", "信号", "含义", "阈值 (ms)"]
-        )
-        self._abnormal_table.setSelectionBehavior(
-            QTableWidget.SelectionBehavior.SelectRows
-        )
-        self._abnormal_table.verticalHeader().setVisible(False)
-        for col, width in ((0, 110), (1, 240), (2, 110)):
-            self._abnormal_table.setColumnWidth(col, width)
-        self._abnormal_table.horizontalHeader().setStretchLastSection(True)
-        self._abnormal_table.setMinimumHeight(100)
-        self._abnormal_table.setMaximumHeight(180)
-        dur_lay.addWidget(self._abnormal_table)
-        dur_row = QHBoxLayout()
-        btn_add = QPushButton("添加", tab_dur)
-        btn_add.clicked.connect(self._add_abnormal_row)
-        btn_del = QPushButton("删除选中", tab_dur)
-        btn_del.clicked.connect(self._on_abnormal_del)
-        dur_row.addWidget(btn_add)
-        dur_row.addWidget(btn_del)
-        dur_row.addStretch(1)
-        dur_lay.addLayout(dur_row)
-        self._abnormal_tabs.addTab(tab_dur, "按信号细化阈值（可选）")
-
-        # ---- 数值范围异常表 ----
-        tab_rng = QWidget(self._abnormal_tabs)
-        rng_lay = QVBoxLayout(tab_rng)
-        rng_lay.setContentsMargins(4, 4, 4, 4)
-        self._range_table = QTableWidget(0, 4, tab_rng)
+        rng_lay.addWidget(tip)
+        self._range_table = QTableWidget(0, 4, ab_box)
         self._range_table.setHorizontalHeaderLabels(
             ["通道", "信号", "最小值", "最大值"]
         )
@@ -557,33 +524,20 @@ class MainWindow(QMainWindow):
         self._range_table.setMaximumHeight(180)
         rng_lay.addWidget(self._range_table)
         rng_row = QHBoxLayout()
-        btn_range_add = QPushButton("添加", tab_rng)
+        btn_range_add = QPushButton("添加", ab_box)
         btn_range_add.clicked.connect(self._add_range_row)
-        btn_range_del = QPushButton("删除选中", tab_rng)
+        btn_range_del = QPushButton("删除选中", ab_box)
         btn_range_del.clicked.connect(self._on_range_del)
         rng_row.addWidget(btn_range_add)
         rng_row.addWidget(btn_range_del)
         rng_row.addStretch(1)
         rng_lay.addLayout(rng_row)
-        self._abnormal_tabs.addTab(tab_rng, "数值范围异常")
-        ab_outer.addWidget(self._abnormal_tabs, 1)
-
-        ab_box = QGroupBox("异常口径", page)
-        ab_box.setLayout(ab_outer)
         lay.addWidget(ab_box, 1)
         lay.addStretch(1)
         return page
 
     def _channel_names(self) -> list[str]:
         return [ch.name for ch in self.picker.build_channels()]
-
-    def _abnormal_row_of(self, widget) -> int:
-        """从发送者反查行号：增删行后 lambda 捕获的旧行号会失效。"""
-        for r in range(self._abnormal_table.rowCount()):
-            for c in range(4):
-                if self._abnormal_table.cellWidget(r, c) is widget:
-                    return r
-        return -1
 
     def _signals_for_channel(self, channel: str) -> list[str]:
         for ch in self.picker.build_channels():
@@ -594,89 +548,6 @@ class MainWindow(QMainWindow):
                 ]
                 return [n for n in dict.fromkeys(names) if n]
         return []
-
-    def _fill_abnormal_signals(self, row: int) -> None:
-        ch_combo = self._abnormal_table.cellWidget(row, 0)
-        sig_combo = self._abnormal_table.cellWidget(row, 1)
-        if ch_combo is None or sig_combo is None:
-            return
-        current = sig_combo.currentData()
-        sig_combo.blockSignals(True)
-        sig_combo.clear()
-        sig_combo.addItem("（未选择）", None)
-        for name in self._signals_for_channel(str(ch_combo.currentData() or "")):
-            sig_combo.addItem(name, name)
-        idx = sig_combo.findData(current) if current else -1
-        sig_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        sig_combo.blockSignals(False)
-        self._fill_abnormal_phases(row)
-
-    def _fill_abnormal_phases(self, row: int) -> None:
-        sig_combo = self._abnormal_table.cellWidget(row, 1)
-        ph_combo = self._abnormal_table.cellWidget(row, 2)
-        spin = self._abnormal_table.cellWidget(row, 3)
-        if sig_combo is None or ph_combo is None:
-            return
-        signal = str(sig_combo.currentData() or "")
-        current = ph_combo.currentData()
-        continuous = bool(signal) and self.picker.is_continuous_signal(signal)
-        labels = (
-            [self.picker.continuous_label(signal)] if continuous
-            else self.picker.signal_phase_labels(signal)
-        )
-        labels = [lab for lab in labels if lab]
-        ph_combo.blockSignals(True)
-        ph_combo.clear()
-        ph_combo.addItem("（未选择）", None)
-        for lab in labels:
-            ph_combo.addItem(lab, lab)
-        enabled = bool(signal) and bool(labels) and not continuous
-        ph_combo.setEnabled(enabled)
-        if continuous:
-            if labels:
-                ph_combo.setCurrentIndex(1)  # 连续量：展示目录里的含义，但不参与阈值
-            ph_combo.setToolTip("连续量信号没有离散阶段，不能用阶段时长判异常")
-        else:
-            idx = ph_combo.findData(current) if current else -1
-            ph_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            ph_combo.setToolTip("选择该信号下用户标注过的阶段含义")
-        ph_combo.blockSignals(False)
-        if spin is not None:
-            spin.setEnabled(enabled)
-            spin.setToolTip(
-                "超过该时长的阶段计入异常项" if enabled
-                else "连续量或未标注阶段时，阈值不适用"
-            )
-
-    def _add_abnormal_row(self) -> None:
-        row = self._abnormal_table.rowCount()
-        self._abnormal_table.insertRow(row)
-        ch_combo = QComboBox()
-        for name in (self._channel_names() or ["通道1"]):
-            ch_combo.addItem(name, name)
-        sig_combo = QComboBox()
-        ph_combo = QComboBox()
-        spin = QDoubleSpinBox()
-        spin.setRange(0.0, 1e6)
-        spin.setDecimals(1)
-        spin.setValue(500.0)
-        spin.setToolTip("超过该时长的阶段计入异常项")
-        ch_combo.currentTextChanged.connect(
-            lambda _text, w=ch_combo: self._fill_abnormal_signals(self._abnormal_row_of(w))
-        )
-        sig_combo.currentTextChanged.connect(
-            lambda _text, w=sig_combo: self._fill_abnormal_phases(self._abnormal_row_of(w))
-        )
-        self._abnormal_table.setCellWidget(row, 0, ch_combo)
-        self._abnormal_table.setCellWidget(row, 1, sig_combo)
-        self._abnormal_table.setCellWidget(row, 2, ph_combo)
-        self._abnormal_table.setCellWidget(row, 3, spin)
-        self._fill_abnormal_signals(row)
-
-    def _on_abnormal_del(self) -> None:
-        rows = sorted({i.row() for i in self._abnormal_table.selectedIndexes()}, reverse=True)
-        for r in rows:
-            self._abnormal_table.removeRow(r)
 
     # ---- 数值范围异常表 ----
     def _range_row_of(self, widget) -> int:
@@ -744,44 +615,19 @@ class MainWindow(QMainWindow):
         cfg.values = self.picker.build_values()
         cfg.signal_labels = self.picker.build_signal_labels()
         cfg.discrete_signals = self.picker.discrete_signals()
-        # 异常阈值：通道级 + 「信号→含义」级
-        ab = self._abnormal_from_table()
+        # 阶段时长阈值只来自顶部三个输入框；按信号细化的阈值界面已移除
         ranges = self._ranges_from_table()
         for ch in cfg.channels:
-            entry = ab.get(ch.name, {})
-            ch.abnormal_thresholds_ms = dict(entry.get("global", {}))
-            ch.abnormal_signal_thresholds = dict(entry.get("signal", {}))
+            ch.abnormal_thresholds_ms = {}
+            ch.abnormal_signal_thresholds = {}
             ch.abnormal_value_ranges = dict(ranges.get(ch.name, {}))
-            # 上方三阶段阈值：对所有通道生效；>0 时覆盖通道级的同名阶段阈值。
+            # 上方三阶段阈值：对所有通道生效；0 表示不判定。
             for label, spin in self._phase_spins.items():
                 val = float(spin.value())
                 if val > 0:
                     ch.abnormal_thresholds_ms[label] = val
         cfg.validate()  # 不合法抛 ConfigError（ShiftScopeError 子类），由调用方弹窗
         return cfg
-
-    def _abnormal_from_table(self) -> dict[str, dict]:
-        """回读「通道 → 信号 → 含义 → 阈值」，同时保留通道级键供旧配置使用。"""
-        from shiftscope.core import abnormal_key
-
-        out: dict[str, dict] = {}
-        for row in range(self._abnormal_table.rowCount()):
-            ch_w = self._abnormal_table.cellWidget(row, 0)
-            sig_w = self._abnormal_table.cellWidget(row, 1)
-            ph_w = self._abnormal_table.cellWidget(row, 2)
-            spin = self._abnormal_table.cellWidget(row, 3)
-            if spin is not None and not spin.isEnabled():
-                continue  # 连续量信号 / 未标注阶段：该行不参与异常判定
-            ch_name = str(ch_w.currentData() or "").strip() if ch_w is not None else ""
-            signal = str(sig_w.currentData() or "").strip() if sig_w is not None else ""
-            phase = str(ph_w.currentData() or "").strip() if ph_w is not None else ""
-            if not ch_name or not signal or not phase:
-                continue
-            entry = out.setdefault(ch_name, {"global": {}, "signal": {}})
-            val = float(spin.value()) if spin is not None else 500.0
-            entry["global"][phase] = val
-            entry["signal"][abnormal_key(signal, phase)] = val
-        return out
 
     def _ranges_from_table(self) -> dict[str, dict[str, tuple[float | None, float | None]]]:
         """回读「通道 → 信号 → (最小值, 最大值)」；±1e9 表示不限制。"""
@@ -905,38 +751,10 @@ class MainWindow(QMainWindow):
             spin.blockSignals(True)
             spin.setValue(max(vals) if vals else 0.0)
             spin.blockSignals(False)
-        self._load_abnormal_table(cfg)
+        self._load_range_table(cfg)
         self.viz.set_config(cfg)
 
-    def _load_abnormal_table(self, cfg: EngineConfig) -> None:
-        self._abnormal_table.setRowCount(0)
-        for ch in cfg.channels:
-            for key, val in ch.abnormal_signal_thresholds.items():
-                signal, sep, phase = str(key).partition("|")
-                if not sep or not signal or not phase:
-                    continue
-                self._add_abnormal_row()
-                row = self._abnormal_table.rowCount() - 1
-                ch_combo = self._abnormal_table.cellWidget(row, 0)
-                if ch_combo is not None:
-                    idx = ch_combo.findData(ch.name)
-                    if idx >= 0:
-                        ch_combo.setCurrentIndex(idx)
-                self._fill_abnormal_signals(row)
-                sig_combo = self._abnormal_table.cellWidget(row, 1)
-                if sig_combo is not None:
-                    idx = sig_combo.findData(signal)
-                    if idx >= 0:
-                        sig_combo.setCurrentIndex(idx)
-                self._fill_abnormal_phases(row)
-                ph_combo = self._abnormal_table.cellWidget(row, 2)
-                if ph_combo is not None:
-                    idx = ph_combo.findData(phase)
-                    if idx >= 0:
-                        ph_combo.setCurrentIndex(idx)
-                spin = self._abnormal_table.cellWidget(row, 3)
-                if spin is not None:
-                    spin.setValue(float(val))
+    def _load_range_table(self, cfg: EngineConfig) -> None:
         # 数值范围表
         self._range_table.setRowCount(0)
         for ch in cfg.channels:
