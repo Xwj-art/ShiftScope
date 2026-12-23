@@ -1,0 +1,204 @@
+{
+  "schema": "shiftscope.config",
+  "version": 1,
+  "saved_at": "2026-12-22T08:53:06",
+  "config": {
+    "name": "未命名配置",
+    "channels": [
+      {
+        "name": "中桥",
+        "current_gear_signal": "ETC2_T1_TrsmCurrGr",
+        "target_gear_signal": "ETC2_T1_TrsmSeldGr",
+        "state_signal": "TCU1_GSEQva_e_GearShiftStat",
+        "other_signals": [
+          "M1_MG1IS1_MotActSpd"
+        ],
+        "abnormal_thresholds_ms": {},
+        "abnormal_signal_thresholds": {}
+      }
+    ],
+    "values": [
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 0.0,
+        "kind": "phase",
+        "label": "其他",
+        "ordinal": null,
+        "axis": "2轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 3.0,
+        "kind": "phase",
+        "label": "进档",
+        "ordinal": null,
+        "axis": "2轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 4.0,
+        "kind": "phase",
+        "label": "摘档",
+        "ordinal": null,
+        "axis": "2轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 6.0,
+        "kind": "phase",
+        "label": "调速",
+        "ordinal": null,
+        "axis": "2轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 8.0,
+        "kind": "phase",
+        "label": "降扭",
+        "ordinal": null,
+        "axis": "2轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 11.0,
+        "kind": "phase",
+        "label": "调速",
+        "ordinal": null,
+        "axis": "4轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 12.0,
+        "kind": "phase",
+        "label": "进档",
+        "ordinal": null,
+        "axis": "4轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 14.0,
+        "kind": "phase",
+        "label": "降扭",
+        "ordinal": null,
+        "axis": "4轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 21.0,
+        "kind": "phase",
+        "label": "降扭",
+        "ordinal": null,
+        "axis": "4轴",
+        "is_failure": false
+      },
+      {
+        "signal": "TCU1_GSEQva_e_GearShiftStat",
+        "value": 22.0,
+        "kind": "phase",
+        "label": "摘档",
+        "ordinal": null,
+        "axis": "4轴",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmSeldGr",
+        "value": 0.0,
+        "kind": "gear",
+        "label": "空档",
+        "ordinal": 0,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmSeldGr",
+        "value": 120.0,
+        "kind": "gear",
+        "label": "1档",
+        "ordinal": 1,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmSeldGr",
+        "value": 99.0,
+        "kind": "gear",
+        "label": "倒档",
+        "ordinal": -1,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmSeldGr",
+        "value": 118.0,
+        "kind": "gear",
+        "label": "3档",
+        "ordinal": 3,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmSeldGr",
+        "value": 119.0,
+        "kind": "gear",
+        "label": "2档",
+        "ordinal": 2,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmCurrGr",
+        "value": 0.0,
+        "kind": "gear",
+        "label": "空档",
+        "ordinal": 0,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmCurrGr",
+        "value": 1.0,
+        "kind": "gear",
+        "label": "1档",
+        "ordinal": 1,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmCurrGr",
+        "value": 2.0,
+        "kind": "gear",
+        "label": "2档",
+        "ordinal": 2,
+        "axis": "",
+        "is_failure": false
+      },
+      {
+        "signal": "ETC2_T1_TrsmCurrGr",
+        "value": 3.0,
+        "kind": "gear",
+        "label": "3档",
+        "ordinal": 3,
+        "axis": "",
+        "is_failure": false
+      }
+    ],
+    "signal_labels": {
+      "M1_MG1IS1_MotActSpd": "电机转速"
+    },
+    "event_gap_s": 0.5,
+    "glitch_ms": 5.0,
+    "min_shift_ms": 30.0,
+    "min_phase_ms": 20.0,
+    "max_phase_ms": 800.0,
+    "gap_threshold_s": 2.0,
+    "abnormal_gear_pairs": []
+  }
+}

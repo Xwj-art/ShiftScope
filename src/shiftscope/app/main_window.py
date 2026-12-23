@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -42,14 +43,15 @@ from .workers import AnalyzeWorker, ExportWorker, LoadWorker
 
 WINDOW_TITLE = "ShiftScope 换挡统计"
 
-# 阈值区（属性名, 中文标签, 小数位）
-THRESHOLD_FIELDS: tuple[tuple[str, str, int], ...] = (
-    ("event_gap_s", "事件分组间隔 event_gap_s (s)", 3),
-    ("min_shift_ms", "最短事件 min_shift_ms (ms)", 1),
-    ("min_phase_ms", "最短阶段 min_phase_ms (ms)", 1),
-    ("glitch_ms", "毛刺过滤 glitch_ms (ms)", 1),
-    ("max_phase_ms", "阶段上限 max_phase_ms (ms)", 1),
-    ("gap_threshold_s", "时间缺口阈值 gap_threshold_s (s)", 3),
+# 阈值区（属性名, 中文标签, 小数位, 说明）
+# 界面只显示通俗中文名；英文变量名放到 tooltip，供需要对照配置键的用户查看。
+THRESHOLD_FIELDS: tuple[tuple[str, str, int, str], ...] = (
+    ("event_gap_s", "事件间隔 (s)", 3, "相邻阶段段相隔多久算同一次换挡（event_gap_s）"),
+    ("min_shift_ms", "最短换挡 (ms)", 1, "短于此值的换挡只提示、不丢弃（min_shift_ms）"),
+    ("min_phase_ms", "最短阶段 (ms)", 1, "短于此值的阶段只提示、不丢弃（min_phase_ms）"),
+    ("glitch_ms", "毛刺过滤 (ms)", 1, "短于此值的段当作毛刺丢弃（glitch_ms）"),
+    ("max_phase_ms", "阶段上限 (ms)", 1, "阶段时长汇总过滤上限（max_phase_ms）"),
+    ("gap_threshold_s", "采样缺口 (s)", 3, "采样间隔超此值算时间缺口（gap_threshold_s）"),
 )
 
 _DBC_SUFFIXES = (".blf", ".asc")  # 这两种格式必须选择 DBC（契约 §4）
@@ -141,10 +143,14 @@ class MainWindow(QMainWindow):
         self._btn_files_all.clicked.connect(lambda: self._set_all_files_checked(True))
         self._btn_files_none = QPushButton("清空文件选择", page)
         self._btn_files_none.clicked.connect(lambda: self._set_all_files_checked(False))
+        self._btn_files_remove = QPushButton("删除勾选文件", page)
+        self._btn_files_remove.setToolTip("从列表中移除勾选的文件（不只是取消勾选）")
+        self._btn_files_remove.clicked.connect(self._remove_checked_files)
         file_row.addWidget(QLabel("数据文件（勾选=参与加载与分析，取消勾选=排除）", page))
         file_row.addStretch(1)
         file_row.addWidget(self._btn_files_all)
         file_row.addWidget(self._btn_files_none)
+        file_row.addWidget(self._btn_files_remove)
         lay.addLayout(file_row)
         self._file_list = QListWidget(page)
         self._file_list.itemChanged.connect(self._on_file_check_changed)
@@ -296,6 +302,30 @@ class MainWindow(QMainWindow):
         for i in range(self._file_list.count()):
             self._file_list.item(i).setCheckState(state)
 
+    def _remove_checked_files(self) -> None:
+        """从列表移除勾选的文件：同步 _paths 与已加载 bundle，不只是取消勾选。"""
+        removing = {
+            self._file_list.item(i).text()
+            for i in range(self._file_list.count())
+            if self._file_list.item(i).checkState() == Qt.CheckState.Checked
+        }
+        if not removing:
+            self.statusBar().showMessage("没有勾选的文件可删除。")
+            return
+        self._paths = [p for p in self._paths if p not in removing]
+        self._loaded_paths -= removing
+        bundle = getattr(self, "_bundle", None)
+        if bundle is not None:
+            kept = [rec for rec in bundle.recordings if rec.file not in removing]
+            if kept:
+                from shiftscope.core import DataBundle
+                self.set_bundle(DataBundle(kept))
+            else:
+                self._bundle = None
+        self._sync_file_list()
+        self._on_file_check_changed()
+        self.statusBar().showMessage(f"已从列表删除 {len(removing)} 个文件。")
+
     def _on_file_check_changed(self, _item=None) -> None:
         total = self._file_list.count()
         if not total:
@@ -368,26 +398,45 @@ class MainWindow(QMainWindow):
         page = QWidget(self)
         lay = QVBoxLayout(page)
 
+        # 阈值区：两列网格（3 行），减少纵向占用
         th_box = QGroupBox("阈值区", page)
-        form = QFormLayout(th_box)
+        th_grid = QGridLayout(th_box)
+        th_grid.setHorizontalSpacing(18)
+        th_grid.setVerticalSpacing(6)
         self._spins: dict[str, QDoubleSpinBox] = {}
-        for attr, label, decimals in THRESHOLD_FIELDS:
+        for i, (attr, label, decimals, tip) in enumerate(THRESHOLD_FIELDS):
             spin = QDoubleSpinBox(th_box)
             spin.setRange(0.0, 1e6)
             spin.setDecimals(decimals)
             spin.setValue(float(getattr(EngineConfig(), attr)))
-            form.addRow(label, spin)
+            spin.setToolTip(tip)
+            lbl = QLabel(label, th_box)
+            lbl.setToolTip(tip)
+            row, col = divmod(i, 2)
+            th_grid.addWidget(lbl, row, col * 2)
+            th_grid.addWidget(spin, row, col * 2 + 1)
             self._spins[attr] = spin
         lay.addWidget(th_box)
 
-        ab_box = QGroupBox("异常口径（通道 → 信号 → 含义 → 阈值 ms）", page)
-        ab_lay = QVBoxLayout(ab_box)
-        ab_lay.addWidget(QLabel(
-            "连续量信号不能在含义下拉里选择，直接采用「② 出现值目录」含义列填写的值。",
-            ab_box,
-        ))
-        self._abnormal_table = QTableWidget(0, 4, ab_box)
-        self._abnormal_table.setHorizontalHeaderLabels(["通道", "信号", "含义", "阈值 (ms)"])
+        # 异常口径：一张 QTabWidget 切换两类规则，同一时刻只显示一张表
+        ab_outer = QVBoxLayout()
+        ab_outer.setContentsMargins(0, 0, 0, 0)
+        tip = QLabel(
+            "标记换挡过程中的问题：阶段超时（某阶段耗时过长），或信号数值超出正常范围。",
+            page,
+        )
+        tip.setWordWrap(True)
+        ab_outer.addWidget(tip)
+        self._abnormal_tabs = QTabWidget(page)
+
+        # ---- 阶段时长阈值表 ----
+        tab_dur = QWidget(self._abnormal_tabs)
+        dur_lay = QVBoxLayout(tab_dur)
+        dur_lay.setContentsMargins(4, 4, 4, 4)
+        self._abnormal_table = QTableWidget(0, 4, tab_dur)
+        self._abnormal_table.setHorizontalHeaderLabels(
+            ["通道", "信号", "含义", "阈值 (ms)"]
+        )
         self._abnormal_table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )
@@ -395,17 +444,53 @@ class MainWindow(QMainWindow):
         for col, width in ((0, 110), (1, 240), (2, 110)):
             self._abnormal_table.setColumnWidth(col, width)
         self._abnormal_table.horizontalHeader().setStretchLastSection(True)
-        ab_lay.addWidget(self._abnormal_table)
-        ab_row = QHBoxLayout()
-        btn_add = QPushButton("添加行", ab_box)
+        self._abnormal_table.setMinimumHeight(100)
+        self._abnormal_table.setMaximumHeight(180)
+        dur_lay.addWidget(self._abnormal_table)
+        dur_row = QHBoxLayout()
+        btn_add = QPushButton("添加", tab_dur)
         btn_add.clicked.connect(self._add_abnormal_row)
-        btn_del = QPushButton("删除选中行", ab_box)
+        btn_del = QPushButton("删除选中", tab_dur)
         btn_del.clicked.connect(self._on_abnormal_del)
-        ab_row.addWidget(btn_add)
-        ab_row.addWidget(btn_del)
-        ab_row.addStretch(1)
-        ab_lay.addLayout(ab_row)
-        lay.addWidget(ab_box)
+        dur_row.addWidget(btn_add)
+        dur_row.addWidget(btn_del)
+        dur_row.addStretch(1)
+        dur_lay.addLayout(dur_row)
+        self._abnormal_tabs.addTab(tab_dur, "阶段时长阈值")
+
+        # ---- 数值范围异常表 ----
+        tab_rng = QWidget(self._abnormal_tabs)
+        rng_lay = QVBoxLayout(tab_rng)
+        rng_lay.setContentsMargins(4, 4, 4, 4)
+        self._range_table = QTableWidget(0, 4, tab_rng)
+        self._range_table.setHorizontalHeaderLabels(
+            ["通道", "信号", "最小值", "最大值"]
+        )
+        self._range_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self._range_table.verticalHeader().setVisible(False)
+        for col, width in ((0, 110), (1, 240)):
+            self._range_table.setColumnWidth(col, width)
+        self._range_table.horizontalHeader().setStretchLastSection(True)
+        self._range_table.setMinimumHeight(100)
+        self._range_table.setMaximumHeight(180)
+        rng_lay.addWidget(self._range_table)
+        rng_row = QHBoxLayout()
+        btn_range_add = QPushButton("添加", tab_rng)
+        btn_range_add.clicked.connect(self._add_range_row)
+        btn_range_del = QPushButton("删除选中", tab_rng)
+        btn_range_del.clicked.connect(self._on_range_del)
+        rng_row.addWidget(btn_range_add)
+        rng_row.addWidget(btn_range_del)
+        rng_row.addStretch(1)
+        rng_lay.addLayout(rng_row)
+        self._abnormal_tabs.addTab(tab_rng, "数值范围异常")
+        ab_outer.addWidget(self._abnormal_tabs, 1)
+
+        ab_box = QGroupBox("异常口径", page)
+        ab_box.setLayout(ab_outer)
+        lay.addWidget(ab_box, 1)
         lay.addStretch(1)
         return page
 
@@ -513,6 +598,62 @@ class MainWindow(QMainWindow):
         for r in rows:
             self._abnormal_table.removeRow(r)
 
+    # ---- 数值范围异常表 ----
+    def _range_row_of(self, widget) -> int:
+        for r in range(self._range_table.rowCount()):
+            for c in range(4):
+                if self._range_table.cellWidget(r, c) is widget:
+                    return r
+        return -1
+
+    def _fill_range_signals(self, row: int) -> None:
+        ch_combo = self._range_table.cellWidget(row, 0)
+        sig_combo = self._range_table.cellWidget(row, 1)
+        if ch_combo is None or sig_combo is None:
+            return
+        current = sig_combo.currentData()
+        # 优先用该通道已接线的信号；通道未接线时退回全部已加载信号，
+        # 这样用户在③步也能直接给任意信号设范围异常。
+        names = self._signals_for_channel(str(ch_combo.currentData() or ""))
+        if not names:
+            bundle = getattr(self, "_bundle", None)
+            names = bundle.all_signal_names() if bundle is not None else []
+        sig_combo.blockSignals(True)
+        sig_combo.clear()
+        sig_combo.addItem("（未选择）", None)
+        for name in names:
+            sig_combo.addItem(name, name)
+        idx = sig_combo.findData(current) if current else -1
+        sig_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        sig_combo.blockSignals(False)
+
+    def _add_range_row(self) -> None:
+        row = self._range_table.rowCount()
+        self._range_table.insertRow(row)
+        ch_combo = QComboBox()
+        for name in (self._channel_names() or ["通道1"]):
+            ch_combo.addItem(name, name)
+        sig_combo = QComboBox()
+        lo = QDoubleSpinBox(); lo.setRange(-1e9, 1e9); lo.setDecimals(3)
+        hi = QDoubleSpinBox(); hi.setRange(-1e9, 1e9); hi.setDecimals(3)
+        # 用 -1e9 表示「不限制」，避免引入三态控件的复杂度
+        lo.setValue(-1e9); hi.setValue(1e9)
+        lo.setToolTip("最小值；-1e9 表示不限制下界")
+        hi.setToolTip("最大值；1e9 表示不限制上界")
+        ch_combo.currentTextChanged.connect(
+            lambda _t, w=ch_combo: self._fill_range_signals(self._range_row_of(w))
+        )
+        self._range_table.setCellWidget(row, 0, ch_combo)
+        self._range_table.setCellWidget(row, 1, sig_combo)
+        self._range_table.setCellWidget(row, 2, lo)
+        self._range_table.setCellWidget(row, 3, hi)
+        self._fill_range_signals(row)
+
+    def _on_range_del(self) -> None:
+        rows = sorted({i.row() for i in self._range_table.selectedIndexes()}, reverse=True)
+        for r in rows:
+            self._range_table.removeRow(r)
+
     # ---- 配置回读 ----
     def build_config(self) -> EngineConfig:
         """把界面状态整理成 EngineConfig（阈值/异常口径/角色映射），并 validate。"""
@@ -524,10 +665,12 @@ class MainWindow(QMainWindow):
         cfg.signal_labels = self.picker.build_signal_labels()
         # 异常阈值：通道级 + 「信号→含义」级
         ab = self._abnormal_from_table()
+        ranges = self._ranges_from_table()
         for ch in cfg.channels:
             entry = ab.get(ch.name, {})
             ch.abnormal_thresholds_ms = dict(entry.get("global", {}))
             ch.abnormal_signal_thresholds = dict(entry.get("signal", {}))
+            ch.abnormal_value_ranges = dict(ranges.get(ch.name, {}))
         cfg.validate()  # 不合法抛 ConfigError（ShiftScopeError 子类），由调用方弹窗
         return cfg
 
@@ -552,6 +695,27 @@ class MainWindow(QMainWindow):
             val = float(spin.value()) if spin is not None else 500.0
             entry["global"][phase] = val
             entry["signal"][abnormal_key(signal, phase)] = val
+        return out
+
+    def _ranges_from_table(self) -> dict[str, dict[str, tuple[float | None, float | None]]]:
+        """回读「通道 → 信号 → (最小值, 最大值)」；±1e9 表示不限制。"""
+        out: dict[str, dict[str, tuple[float | None, float | None]]] = {}
+        for row in range(self._range_table.rowCount()):
+            ch_w = self._range_table.cellWidget(row, 0)
+            sig_w = self._range_table.cellWidget(row, 1)
+            lo_w = self._range_table.cellWidget(row, 2)
+            hi_w = self._range_table.cellWidget(row, 3)
+            ch_name = str(ch_w.currentData() or "").strip() if ch_w else ""
+            signal = str(sig_w.currentData() or "").strip() if sig_w else ""
+            if not ch_name or not signal:
+                continue
+            lo = float(lo_w.value()) if lo_w else -1e9
+            hi = float(hi_w.value()) if hi_w else 1e9
+            lo = None if lo <= -1e9 + 1e-6 else lo
+            hi = None if hi >= 1e9 - 1e-6 else hi
+            if lo is None and hi is None:
+                continue
+            out.setdefault(ch_name, {})[signal] = (lo, hi)
         return out
 
     # ---- 用户配置保存 / 导出 / 导入（不自动套用） ----
@@ -677,6 +841,29 @@ class MainWindow(QMainWindow):
                 spin = self._abnormal_table.cellWidget(row, 3)
                 if spin is not None:
                     spin.setValue(float(val))
+        # 数值范围表
+        self._range_table.setRowCount(0)
+        for ch in cfg.channels:
+            for sig, (lo, hi) in ch.abnormal_value_ranges.items():
+                self._add_range_row()
+                row = self._range_table.rowCount() - 1
+                ch_combo = self._range_table.cellWidget(row, 0)
+                if ch_combo is not None:
+                    idx = ch_combo.findData(ch.name)
+                    if idx >= 0:
+                        ch_combo.setCurrentIndex(idx)
+                self._fill_range_signals(row)
+                sig_combo = self._range_table.cellWidget(row, 1)
+                if sig_combo is not None:
+                    idx = sig_combo.findData(sig)
+                    if idx >= 0:
+                        sig_combo.setCurrentIndex(idx)
+                lo_w = self._range_table.cellWidget(row, 2)
+                hi_w = self._range_table.cellWidget(row, 3)
+                if lo_w is not None:
+                    lo_w.setValue(-1e9 if lo is None else float(lo))
+                if hi_w is not None:
+                    hi_w.setValue(1e9 if hi is None else float(hi))
 
     # ------------------------------------------------------------ ⑤ 可视化
     def _build_page_viz(self) -> QWidget:

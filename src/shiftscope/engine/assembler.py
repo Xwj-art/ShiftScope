@@ -37,21 +37,42 @@ def _phase_groups(segs: list[PhaseSegment], gap: float) -> list[list[PhaseSegmen
     ordered = sorted([s for s in segs if s.kind == KIND_PHASE], key=lambda s: (s.t0, s.t1))
     groups: list[list[PhaseSegment]] = []
     cur: list[PhaseSegment] = []
+    cur_max_t1 = 0.0
     for s in ordered:
-        if cur and s.t0 - max(x.t1 for x in cur) > gap + _EPS:
+        if cur and s.t0 - cur_max_t1 > gap + _EPS:
             groups.append(cur)
             cur = []
+            cur_max_t1 = 0.0
         cur.append(s)
+        cur_max_t1 = max(cur_max_t1, s.t1) if len(cur) > 1 else s.t1
     if cur:
         groups.append(cur)
     return groups
 
 
+def _normalized_values(v):
+    """整列归一：有限数值列走向量化 round(6)，其余回退逐样本 norm_value。"""
+    if isinstance(v, np.ndarray) and np.issubdtype(v.dtype, np.number) and not np.issubdtype(
+        v.dtype, np.bool_
+    ):
+        vf = np.asarray(v, dtype=np.float64)
+        if bool(np.isfinite(vf).all()):
+            return np.round(vf, 6).tolist()
+    return [norm_value(x) for x in v]
+
+
+def _cached_ord(resolver: Resolver, signal: str, cache: dict, v):
+    if v not in cache:
+        cache[v] = resolver.gear_ordinal(signal, v)
+    return cache[v]
+
+
 def _target_changes(target, resolver: Resolver) -> list[tuple[float, int | None, str]]:
     if target is None:
         return []
-    vals = [norm_value(v) for v in target.v]  # 数值或字符串枚举
-    ords = [resolver.gear_ordinal(target.name, v) for v in vals]
+    vals = _normalized_values(target.v)  # 数值或字符串枚举
+    cache: dict = {}
+    ords = [_cached_ord(resolver, target.name, cache, v) for v in vals]
     out: list[tuple[float, int | None, str]] = []
     for i in range(1, len(ords)):
         if ords[i] != ords[i - 1]:
@@ -62,8 +83,9 @@ def _target_changes(target, resolver: Resolver) -> list[tuple[float, int | None,
 def _current_ords(current, resolver: Resolver) -> tuple[np.ndarray, list[int | None]]:
     if current is None:
         return np.array([], dtype=np.float64), []
-    vals = [norm_value(v) for v in current.v]
-    return current.t, [resolver.gear_ordinal(current.name, v) for v in vals]
+    vals = _normalized_values(current.v)
+    cache: dict = {}
+    return current.t, [_cached_ord(resolver, current.name, cache, v) for v in vals]
 
 
 def assemble_events(
@@ -137,13 +159,11 @@ def assemble_events(
         phase_end = max(x.t1 for x in group) if group else None
         gear_end: float | None = None
         if to_ord is not None and ct.size:
-            for i, tcv in enumerate(ct):
-                if tcv < s - _EPS:
-                    continue
-                if tcv >= cap - _EPS:
-                    break
+            lo = int(np.searchsorted(ct, s - _EPS, side="left"))
+            hi = int(np.searchsorted(ct, cap - _EPS, side="left"))
+            for i in range(lo, hi):
                 if c_ords[i] == to_ord:
-                    gear_end = float(tcv)
+                    gear_end = float(ct[i])
                     break
 
         if phase_end is None and gear_end is None:
@@ -343,11 +363,14 @@ def split_events_by_phase_gaps(
             continue
         groups: list[list[PhaseSegment]] = []
         cur = [ordered[0]]
+        cur_max_t1 = ordered[0].t1
         for s in ordered[1:]:
-            if s.t0 - max(x.t1 for x in cur) >= gap_s - _EPS:
+            if s.t0 - cur_max_t1 >= gap_s - _EPS:
                 groups.append(cur)
                 cur = []
+                cur_max_t1 = 0.0
             cur.append(s)
+            cur_max_t1 = max(cur_max_t1, s.t1) if len(cur) > 1 else s.t1
         groups.append(cur)
         if len(groups) == 1:
             out.append(ev)

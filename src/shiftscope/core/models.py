@@ -160,6 +160,9 @@ class DataBundle:
         common = set.intersection(*names)
         return [n for n in self.recordings[0].signal_names() if n in common]
 
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"DataBundle(recordings={len(self.recordings)})"
+
 
 def merge_signal_metas(recordings) -> dict[str, SignalMeta]:
     """合并多个文件里同名信号的目录项（关键：出现值取并集，不能只用第一个文件）。
@@ -216,6 +219,3 @@ def merge_signal_metas(recordings) -> dict[str, SignalMeta]:
                 value_codes=tuple(codes.values()),
             )
     return merged
-
-    def __repr__(self) -> str:  # pragma: no cover
-        return f"DataBundle(recordings={len(self.recordings)})"

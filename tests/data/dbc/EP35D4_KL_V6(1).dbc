@@ -1,0 +1,724 @@
+VERSION ""
+
+
+NS_ : 
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: TCU2 TCU1 VCU MCU
+VAL_TABLE_ TCU_S1_Take_Power_State 1 "挂上" 0 "未划上" ;
+VAL_TABLE_ TCU_S1_Shift_Request 1 "请求换挡" 0 "未请求" ;
+VAL_TABLE_ TCU_S1_Fault_Level 3 "三级故障" 2 "二级故障" 1 "一级故障" 0 "正常" ;
+VAL_TABLE_ TCU_S1_Shift_Completion_Sign 1 "未动作或换挡已完成" 0 "换挡执行中" ;
+VAL_TABLE_ TCU_S1_Current_Gear_Status 7 "倒挡" 6 "6挡" 5 "5挡" 4 "4挡" 3 "3挡" 2 "2挡" 1 "1挡" 0 "空挡" ;
+VAL_TABLE_ VCU_Command_Take_Power_State 3 "预留" 2 "行车取力" 1 "驻车取力" 0 "无取力" ;
+VAL_TABLE_ VCU_Command_Take_Power_Mode 1 "生效" 0 "未生效" ;
+VAL_TABLE_ VCU_Command_Manual_Downshift 1 "请求降档" 0 "未请求" ;
+VAL_TABLE_ VCU_Command_Manual_Upshift 1 "请求升档" 0 "未请求" ;
+VAL_TABLE_ VCU_Command_Manual_Activation 1 "手动换挡状态有效" 0 "手动换挡状态无效" ;
+VAL_TABLE_ VCU_Command_Tra_Control_Mode 1 "变速箱自主控制换挡" 0 "通过目标档位指令控制变速箱动作" ;
+VAL_TABLE_ VCU_Command_Shifting_Allow 3 "预留" 2 "无响应" 1 "允许换挡" 0 "不允许换挡" ;
+VAL_TABLE_ VCU_Command_Brake_Pedal 1 "制动踏板踩下" 0 "制动踏板未踩下" ;
+VAL_TABLE_ VCU_Command_Ready 1 "ready" 0 "未ready" ;
+VAL_TABLE_ VCU_Command_Park_Brake 1 "手刹放开" 0 "手刹拉起" ;
+VAL_TABLE_ VCU_Command_Target_Gear 7 "倒挡" 6 "6挡" 5 "5挡" 4 "4挡" 3 "3挡" 2 "2挡" 1 "1挡" 0 "空挡" ;
+VAL_TABLE_ VCU_Command_Gear_position 3 "D前进挡" 2 "N空挡" 1 "R倒车档" ;
+VAL_TABLE_ TCU1_Command1_Control_Mode 3 "Active Discharge" 2 "Torque Control" 1 "Speed Control" 0 "Reserved" ;
+VAL_TABLE_ TCU1_Command1_Fault_Reset 1 "enable" 0 "disable" ;
+VAL_TABLE_ TCU1_Command1_MCU_Enable 1 "enable" 0 "disable" ;
+VAL_TABLE_ EDCtoMCU_RL_V2MCU_RL_FaultReset 1 "使能" 0 "不使能" ;
+VAL_TABLE_ EDCtoMCU_RL_V2MCU_RL_ControlMode 3 "主动放电" 2 "转矩控制" 1 "转速控制" 0 "自由状态" ;
+VAL_TABLE_ EDCtoMCU_RL_V2MCU_RL_Enable 1 "使能" 0 "不使能" ;
+VAL_TABLE_ PM_L_S2_PM_L_State 255 "无效" 254 "异常" 4 "准备状态" 3 "关闭状态" 2 "发电" 1 "耗电" ;
+VAL_TABLE_ PM_L_S2_PM_L_Fail_Grade 3 "三级故障" 2 "二级故障" 1 "一级故障" 0 "无故障" ;
+VAL_TABLE_ PM_L_S1_PM_L_MCU_Work_Mode 8 "错误" 7 "下弱电（高压低于 36V）" 6 "主动放电" 5 "电机转矩闭环运行" 4 "电机转速闭环运行" 3 "电机允许运行" 2 "预留" 1 "低压上电正常" 0 "初始化" ;
+VAL_TABLE_ PM_L_S1_Slope_Slip_State 1 "正在防溜坡状态" 0 "无" ;
+VAL_TABLE_ PM_L_S1_PM_L_ACtive_Discharge 1 "enable" 0 "disable" ;
+VAL_TABLE_ PM_L_S1_PM_L_Precharge_Allow 1 "enable" 0 "disable" ;
+VAL_TABLE_ PM_L_S1_PM_L_IGBT_Enable 1 "enable" 0 "disable" ;
+
+
+BO_ 2431653783 VCU_Command: 8 VCU
+ SG_ VCU_TCU1_VCULife : 60|4@1+ (1,0) [0|15] ""  TCU1
+ SG_ VCU_TCU1_PTOSolenoidCmd : 58|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_TakePowerState : 56|2@1+ (1,0) [0|3] ""  TCU1
+ SG_ VCU_TCU1_EPMode : 55|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_MMinus : 54|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_MPlus : 53|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_AM : 52|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_TraControlMode : 51|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_ShiftAllow : 49|2@1+ (1,0) [0|3] ""  TCU1
+ SG_ VCU_TCU1_Brake : 48|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_AccPedal : 40|8@1+ (1,0) [0|100] "%"  TCU1
+ SG_ VCU_TCU1_MotorTorque_Fb : 24|16@1- (1,-5000) [-5000|5000] "Nm"  TCU1
+ SG_ VCU_TCU1_MotorSpeed_Fb : 8|16@1- (1,-15000) [-15000|15000] "rpm"  TCU1
+ SG_ VCU_TCU1_Ready : 7|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_ParkBrake : 6|1@1+ (1,0) [0|1] ""  TCU1
+ SG_ VCU_TCU1_TargetGear : 3|3@1+ (1,0) [0|7] ""  TCU1
+ SG_ VCU_TCU1_GearPosition : 0|3@1+ (1,0) [0|7] ""  TCU1
+
+BO_ 2147484168 TR1_TCU: 8 Vector__XXX
+ SG_ TR1_DriveDuty : 24|8@1+ (1,0) [0|0] "%" Vector__XXX
+ SG_ TR1_DriveTime : 32|16@1+ (1,0) [0|0] "ms" Vector__XXX
+ SG_ TR1_studyRequest : 3|1@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ TR1_CANbug : 2|1@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ TR1_hallspeed : 8|16@1+ (1,0) [0|0] "" Vector__XXX
+ SG_ TR1_MOTORtest : 0|2@1+ (1,0) [0|0] "" Vector__XXX
+BO_ 2147485448 TS8_TCU: 8 Vector__XXX
+ SG_ TS8_pprc_WriteEEFlag : 51|1@1+ (1,0) [0|1] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_system_errstatic : 54|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_motor_OBDcontrole : 58|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_motor_faultstate : 52|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_motor_controlenab : 62|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_contrlmotor_STAT : 57|1@1+ (1,0) [0|1] "rpm" Vector__XXX
+ SG_ TS8_TCU_motorc_contrlmotor_runfl : 56|1@1+ (1,0) [0|1] "rpm" Vector__XXX
+ SG_ TS8_TCU_inpf_motorlowVolatage_st : 60|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS8_motorc_shift_enable : 50|1@1+ (1,0) [0|1] "" Vector__XXX
+ SG_ TS8_KI_init_flg : 49|1@1+ (1,0) [0|1] "" Vector__XXX
+ SG_ TS8_TCU_position_AD : 16|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ TS8_TCU_KEY0N : 48|1@1+ (1,0) [0|1] "rpm" Vector__XXX
+ SG_ TS8_ReqMCU_cotrol_Mode : 35|2@1+ (1,0) [0|3] "" Vector__XXX
+ SG_ TS8_inpd_HCUreqMCU_acce : 40|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS8_FabMCU_Work_Mode : 37|3@1+ (1,0) [0|7] "rpm" Vector__XXX
+ SG_ TS8_ReqMCU_Work_Mode : 32|3@1+ (1,0) [0|7] "rpm" Vector__XXX
+ SG_ TS8_TCU_targetGear_positionAD : 0|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+BO_ 2147485447 TS7_TCU: 8 Vector__XXX
+ SG_ TS7_TCU_A3922 : 48|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ TS7_TCU_shift_motorPWM : 8|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS7_TCU_shift_contrmotordir : 0|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS7_TCU_PWM_total : 16|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS7_TCU_KP_vaule : 40|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS7_TCU_KI_vaule : 32|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS7_TCU_KD_vaule : 24|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+BO_ 2147485446 TS6_TCU: 8 Vector__XXX
+ SG_ TS6_TCU_sf_motorc_posiADse_fault : 54|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_motor_Curret_Gear : 56|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_MOS_MAXfault : 46|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_MOS_MINfault : 44|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_battery_motor_fault : 42|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_A3922_motor_fault : 40|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_shiftmotor_state : 8|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS6_TCU_shift_positionstate : 0|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_motor_temperfault : 52|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_movedir_fault1 : 50|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_sf_MOS_MAXErrfault : 48|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS6_TCU_rightErrCount_out : 24|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS6_TCU_motor_faultstate : 32|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS6_TCU_leftErrCount_out : 16|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+BO_ 2147485445 TS5_TCU: 8 Vector__XXX
+ SG_ TS5_TCU_sifc_shift_status : 48|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_shift_motorctarget : 32|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_shift_MOT_tryOBD_step : 40|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_Shift_exp_step : 0|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_shift_Curret_Gear : 8|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS5_TCU_shift_CurGearchangestate : 16|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_shift_contrlmotor_STAT : 24|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS5_TCU_requseterror : 56|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+BO_ 2147485444 TS4_TCU: 8 Vector__XXX
+ SG_ TS4_TCU_study_outflag : 4|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS4_TCU_gearstudy_state : 2|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS4_TCU_wheelbake : 24|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS4_TCU_studytarget_Gear : 8|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS4_TCU_studystate : 16|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS4_TCU_study_stateflag : 0|2@1+ (1,0) [0|3] "rpm" Vector__XXX
+ SG_ TS4_TCU_gear2AD_Value : 48|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ TS4_TCU_gear1AD_Value : 32|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+BO_ 2147485443 TS3_TCU: 8 Vector__XXX
+ SG_ TS3_TCU_torque_NM : 16|16@1- (1,0) [0|32767] "rpm" Vector__XXX
+ SG_ TS3_TCU_speed_rpm : 0|16@1- (1,0) [0|0] "rpm" Vector__XXX
+ SG_ TS3_MOTO_torque_NM : 48|16@1- (1,0) [0|32767] "rpm" Vector__XXX
+ SG_ TS3_MOTO_speed_rpm : 32|16@1- (1,0) [-32768|32767] "rpm" Vector__XXX
+BO_ 2147485442 TS2_TCU: 8 Vector__XXX
+ SG_ TS2_MCU_fbtorque : 16|16@1- (1,0) [0|0] "rpm" Vector__XXX
+ SG_ TS2_MCU_fbSpeed : 0|16@1- (1,0) [0|0] "rpm" Vector__XXX
+ SG_ TS2_HCU_speed_rpm : 32|16@1+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ TS2_HCU_torque_NM : 48|16@1- (1,0) [0|32767] "rpm" Vector__XXX
+BO_ 2147485441 TS1_TCU: 8 MCU
+ SG_ TS1_TC1_inpd_SCUtTCU_requestGear : 48|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS1_TC1_shiftgeartarget : 16|8@1- (1,0) [-128|127] "rpm" Vector__XXX
+ SG_ TS1_TC1_Spd_RPM : 0|16@1- (1,0) [0|32767] "rpm" Vector__XXX
+ SG_ TS1_TC1_shiftSYSstatus : 24|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS1_TC1_inpf_MCU_Modle : 56|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ TS1_TC1_inp_lowVolatage : 40|8@1+ (1,0) [0|255] "rpm" Vector__XXX
+ SG_ TS1_TC1_SCU_request : 32|8@1+ (1,0) [0|255] "V" Vector__XXX
+
+
+
+
+
+
+
+
+
+BO_ 2431654055 TCU_STATUS1: 8 TCU1
+ SG_ TCU1_S1_Current_Gear_Status : 0|3@1+ (1,0) [0|7] ""  VCU
+ SG_ TCU1_S1_ShiftStatus : 3|2@1+ (1,0) [0|3] ""  VCU
+ SG_ TCU1_S1_FaultLevel : 5|3@1+ (1,0) [0|7] ""  VCU
+ SG_ TCU1_S1_CurrentGearRatio : 8|16@1+ (0.001,0) [0|65.535] ""  VCU
+ SG_ TCU1_S1_OutputShaftSpeed : 24|16@1- (1,-15000) [-15000|15000] "rpm"  VCU
+ SG_ TCU1_S1_FaultCode : 40|8@1+ (1,0) [0|255] ""  VCU
+ SG_ TCU1_S1_TCULife : 48|8@1+ (1,0) [0|255] ""  VCU
+ SG_ TCU1_S1_Shift_Request : 56|1@1+ (1,0) [0|1] ""  VCU
+ SG_ TCU1_S1_TakePowerState : 57|1@1+ (1,0) [0|1] ""  VCU
+ SG_ TCU1_S1_SpeedAdjDone : 58|1@1+ (1,0) [0|1] ""  VCU
+ SG_ TCU1_S1_Shifting_InProgress : 59|1@1+ (1,0) [0|1] ""  VCU
+
+BO_ 2365524176 TCU_Command: 8 TCU1
+ SG_ TCU1_Command_MCU_Enable : 0|1@1+ (1,0) [0|1] ""  MCU
+ SG_ TCU1_Command_Fault_Reset : 1|1@1+ (1,0) [0|1] ""  MCU
+ SG_ TCU1_Command_Control_Mode : 2|2@1+ (1,0) [0|3] ""  MCU
+ SG_ TCU1_Command_Live_Counter : 4|4@1+ (1,0) [0|15] ""  MCU
+ SG_ TCU1_Command_Demand_Limit_High : 8|12@1+ (1,0) [0|12000] ""  MCU
+ SG_ TCU1_Command_Demand_Limit_low : 20|12@1+ (1,0) [0|12000] ""  MCU
+ SG_ TCU1_Command_Demand_Torque : 32|16@1- (1,-5000) [-5000|5000] "Nm"  MCU
+ SG_ TCU1_Command_Demand_Speed : 48|16@1- (1,-15000) [-15000|15000] "rpm"  MCU
+
+BO_ 2432689559 VCU_MCU_Command_M: 8 VCU
+ SG_ VCU_MCU1_RL_CurrentGear : 0|2@1+ (1,0) [0|3] ""  MCU
+ SG_ VCU_MCU1_RL_HandBrake : 2|1@1+ (1,0) [0|1] ""  MCU
+ SG_ VCU_MCU1_RL_BrakePedal : 3|1@1+ (1,0) [0|1] ""  MCU
+ SG_ VCU_MCU1_RL_SlopeSlip : 4|1@1+ (1,0) [0|1] ""  MCU
+ SG_ VCU_MCU1_RL_Enable : 8|1@1+ (1,0) [0|1] ""  MCU
+ SG_ VCU_MCU1_RL_FaultReset : 9|1@1+ (1,0) [0|1] ""  MCU
+ SG_ VCU_MCU1_RL_ControlMode : 10|2@1+ (1,0) [0|3] ""  MCU
+ SG_ VCU_MCU1_RL_LiveCounter : 12|4@1+ (1,0) [0|15] ""  MCU
+ SG_ VCU_MCU1_RL_DemandLimitHigh : 16|8@1+ (20,0) [0|5000] ""  MCU
+ SG_ VCU_MCU1_RL_DemandLimitLow : 24|8@1+ (20,0) [0|5000] ""  MCU
+ SG_ VCU_MCU1_RL_DemandTorque : 32|16@1- (1,-5000) [-5000|5000] "Nm"  MCU
+ SG_ VCU_MCU1_RL_DemandSpeed : 48|16@1- (1,-15000) [-15000|15000] "rpm"  MCU
+
+BO_ 2566907801 MCU_VCU_STATUS2_M: 8 MCU
+ SG_ MCU1_S2_L_MotorTemperature : 0|8@1- (1,-40) [-40|215] "°C"  VCU
+ SG_ MCU1_S2_L_MCUTemperature : 8|8@1- (1,-40) [-40|215] "°C"  VCU
+ SG_ MCU1_S2_L_TorqueLimitHigh : 16|16@1+ (1,0) [0|5000] ""  VCU
+ SG_ MCU1_S2_L_TorqueLimitLow : 32|16@1- (1,-5000) [-5000|0] ""  VCU
+ SG_ MCU1_S2_L_FailLevel : 48|4@1+ (1,0) [0|3] ""  VCU
+ SG_ MCU1_S2_L_State : 56|8@1+ (1,0) [0|255] ""  VCU
+
+BO_ 2566907545 MCU_VCU_STATUS1_M: 8 MCU
+ SG_ MCU1_S1_L_MotorSpeed : 0|16@1- (1,-15000) [-15000|15000] "rpm"  VCU
+ SG_ MCU1_S1_L_MotorTorque : 16|16@1- (1,-5000) [-5000|5000] "Nm"  VCU
+ SG_ MCU1_S1_L_ACCurrent : 32|16@1+ (0.1,0) [0|6553.5] "A"  VCU
+ SG_ MCU1_S1_L_ManufacturerCode : 48|4@1+ (1,0) [0|15] ""  VCU
+ SG_ MCU1_S1_L_Precharge : 52|1@1+ (1,0) [0|1] ""  VCU
+ SG_ MCU1_S1_L_Discharge : 53|1@1+ (1,0) [0|1] ""  VCU
+ SG_ MCU1_S1_L_Enable : 54|1@1+ (1,0) [0|1] ""  VCU
+ SG_ MCU1_S1_L_SlopeSlipState : 55|1@1+ (1,0) [0|1] ""  VCU
+ SG_ MCU1_S1_L_WorkMode : 56|4@1+ (1,0) [0|8] ""  VCU
+ SG_ MCU1_S1_L_Life : 60|4@1+ (1,0) [0|15] ""  VCU
+
+BO_ 2364543906 TCU_SSI: 8 TCU1
+ SG_ TCU_SSI_PitchAngle : 0|16@1+ (0.002,-64) [-64|64.51] "deg"  VCU
+ SG_ TCU_SSI_PitchRate : 32|16@1+ (0.002,-64) [-64|64.51] "deg/s"  VCU
+
+BO_ 2566908057 MCU_VCU_STATUS3_M: 8 MCU
+ SG_ MCU1_S3_L_TroubleCode : 8|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_S3_L_BUSCurrent : 16|16@1+ (0.1,-800) [-800|5753.5] "A"  VCU
+ SG_ MCU1_S3_L_BUSVoltage : 32|16@1+ (0.1,0) [0|6553.5] "V"  VCU
+ SG_ MCU1_S3_L_ProtocolVersion : 48|8@1+ (0.01,2) [2|4.55] ""  VCU
+ SG_ MCU1_S3_L_SoftwareInfo : 56|8@1+ (1,0) [0|255] ""  VCU
+
+BO_ 2566900633 MCU_VCU_VERSION_M: 8 MCU
+ SG_ MCU1_VER_L_SeqNum M : 0|8@1+ (1,0) [1|3] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_1 m1 : 8|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_2 m1 : 16|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_3 m1 : 24|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_4 m1 : 32|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_5 m1 : 40|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_6 m1 : 48|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer1_7 m1 : 56|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer2_1 m2 : 8|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer2_2 m2 : 16|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer2_3 m2 : 24|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_SwVer2_4 m2 : 32|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_Year m2 : 40|8@1+ (1,2010) [2010|2265] ""  VCU
+ SG_ MCU1_VER_L_Month m2 : 48|8@1+ (1,0) [1|12] ""  VCU
+ SG_ MCU1_VER_L_Day m2 : 56|8@1+ (1,0) [1|31] ""  VCU
+ SG_ MCU1_VER_L_HwVer_1 m3 : 8|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_2 m3 : 16|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_3 m3 : 24|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_4 m3 : 32|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_5 m3 : 40|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_6 m3 : 48|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_VER_L_HwVer_7 m3 : 56|8@1+ (1,0) [0|255] ""  VCU
+
+BO_ 2566904729 MCU_VCU_ENERGY_M: 8 MCU
+ SG_ MCU1_ENG_L_TotalDriveEle : 0|19@1+ (5,0) [0|2621430] "kWh"  VCU
+ SG_ MCU1_ENG_L_TotalFeedbackEle : 19|19@1+ (5,0) [0|2621430] "kWh"  VCU
+ SG_ MCU1_ENG_L_ThisDriveEle : 38|13@1+ (0.1,0) [0|819] "kWh"  VCU
+ SG_ MCU1_ENG_L_ThisFeedbackEle : 51|13@1+ (0.1,0) [0|819] "kWh"  VCU
+
+BO_ 2565873817 PM_PRODUCTION_INF1_M: 8 MCU
+ SG_ MCU1_INF1_L_RatedVoltage : 0|16@1+ (0.1,0) [0|6000] "V"  VCU
+ SG_ MCU1_INF1_L_MaxACCurrent : 16|16@1- (0.1,-1000) [-1000|1000] "A"  VCU
+ SG_ MCU1_INF1_L_PeakPower : 32|16@1+ (1,0) [0|6000] "kW"  VCU
+ SG_ MCU1_INF1_L_CoolingType : 48|8@1+ (1,0) [0|255] ""  VCU
+ SG_ MCU1_INF1_L_MotorType : 56|8@1+ (1,0) [0|255] ""  VCU
+
+BO_ 2565874073 PM_PRODUCTION_INF2_M: 8 MCU
+ SG_ MCU1_INF2_L_MaxSpeed : 0|16@1- (1,-20000) [-20000|45531] "r/min"  VCU
+ SG_ MCU1_INF2_L_PeakTorque : 16|16@1- (0.1,-2000) [-2000|4553.1] "Nm"  VCU
+ SG_ MCU1_INF2_L_MaxTorque : 32|16@1- (0.1,-2000) [-2000|4553.1] "Nm"  VCU
+ SG_ MCU1_INF2_L_RatedPower : 48|16@1+ (1,0) [0|6000] "kW"  VCU
+
+BO_ 2565874329 PM_PRODUCTION_INF3_M: 8 MCU
+
+BO_ 2566815895 VCU_REFER_ORDER_M: 8 VCU
+ SG_ VCU_REFER_DataValidFlag : 0|8@1+ (1,0) [0|255] ""  MCU
+ SG_ VCU_REFER_PMProductionINF : 16|8@1+ (1,0) [0|1] ""  MCU
+
+
+
+CM_ "EP35D4_KL_V2 —— 大金龙 EP35D4 整车 CAN 数据库（合并版）
+Version:2.0  Date:2026-10-29
+合并来源：
+  1) 《大金龙变速箱与电机通讯协议-To MCU-1.02-20230627》（ID 0xCFF08D0、0x10F01797）
+  2) 《大金龙TCU通讯协议-1.10_2024.10.18》（ID 0x10F01797、0x10F018A7、0x0CF013A2）
+合并原则：保留原 DBC 全部有效定义；两 PDF 重复内容去重；DBC 与 PDF 冲突处以 PDF 为准，冲突明细见《EP35D4_KL_V2_合并说明.md》。
+注：原 VECTOR__INDEPENDENT_SIG_MSG 占位报文（DLC=0、全部信号起始位为 0、含重名信号，非真实总线信号）已剔除，以保证数据库可被 CAN 工具严格导入；其内容见合并说明附录。
+【电机协议整合】本库已按《大金龙纯电动电机通讯协议-2.08（2025-11-14 勘误版）》整合 0x10FFE597、0x18FFE699、0x18FFE799 三条既有报文（原定义与协议不符，已整条重建），并新增 0x18FFE899、0x18FFCB99、0x18FFDB99、0x18F02099、0x18F02199、0x18F02299、0x18FE8097 七条报文。原 VECTOR__INDEPENDENT_SIG_MSG 占位报文已剔除。";
+CM_ BO_ 2431653783 "VCU -> TCU&MCU 整车指令（VCU_Command）。ID=0x10F01797，P=4，R=0，DP=0，PF=0xF0，PS=0x17，SA=151(0x97)，PGN=61463，周期 20ms，DLC=8，Intel 字节序。
+来源：《大金龙TCU通讯协议-1.10》5.1（该版完整定义 Byte0~Byte7；To MCU-1.02 中同 ID 仅定义 Byte6 Bit1~Bit2，已被覆盖）。";
+CM_ SG_ 2431653783 VCU_TCU1_VCULife "VCU 循环计数器，0~15 循环累加。（TCU 协议 V1.10 中 Byte7 Bit3~Bit7 标注为预留，此处保留原 DBC 定义）";
+CM_ SG_ 2431653783 VCU_TCU1_PTOSolenoidCmd "取力器电磁阀动作指令（协议 V1.10 新增）。0=断开，1=闭合。";
+CM_ SG_ 2431653783 VCU_TCU1_TakePowerState "取力状态。00=无取力，01=驻车取力，10=行车取力，11=预留。";
+CM_ SG_ 2431653783 VCU_TCU1_EPMode "动力模式。0=未生效，1=生效。";
+CM_ SG_ 2431653783 VCU_TCU1_MMinus "手动换挡降挡信号。0=未请求，1=请求降挡。";
+CM_ SG_ 2431653783 VCU_TCU1_MPlus "手动换挡升挡信号。0=未请求，1=请求升挡。";
+CM_ SG_ 2431653783 VCU_TCU1_AM "手动换挡状态激活信号。0=手动换挡状态无效，1=手动换挡状态有效。";
+CM_ SG_ 2431653783 VCU_TCU1_TraControlMode "变速箱控制方式。0=VCU 通过目标挡位指令控制变速箱动作，1=变速箱自主控制换挡。";
+CM_ SG_ 2431653783 VCU_TCU1_ShiftAllow "允许换挡信号。00=不允许换挡，01=允许换挡，10=无响应，11=预留。";
+CM_ SG_ 2431653783 VCU_TCU1_Brake "制动踏板信号。0=未踩下，1=踩下。";
+CM_ SG_ 2431653783 VCU_TCU1_AccPedal "油门开度。0%~100%，1%/Bit，偏移量 0。";
+CM_ SG_ 2431653783 VCU_TCU1_MotorTorque_Fb "PM_Motor Torque 电机转矩。16bit，1Nm/Bit，偏移量 -5000，范围 -5000~5000Nm。";
+CM_ SG_ 2431653783 VCU_TCU1_MotorSpeed_Fb "PM_Motor Speed 电机转速。16bit，1rpm/Bit，偏移量 -15000，范围 -15000~15000rpm。";
+CM_ SG_ 2431653783 VCU_TCU1_Ready "整车 Ready 状态。0=未 Ready，1=Ready。";
+CM_ SG_ 2431653783 VCU_TCU1_ParkBrake "手刹信号。0=手刹拉起，1=手刹放开。";
+CM_ SG_ 2431653783 VCU_TCU1_TargetGear "目标挡位指令。000=空挡，001=1 挡，010=2 挡，011=3 挡，100=4 挡，101=5 挡，110=6 挡，111=倒挡。";
+CM_ SG_ 2431653783 VCU_TCU1_GearPosition "换挡位置信号。001=R 倒车挡，010=N 空挡，011=D 前进挡。";
+CM_ SG_ 2147485448 TS8_pprc_WriteEEFlag "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_system_errstatic "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_motor_OBDcontrole "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_motor_faultstate "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_motor_controlenab "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_contrlmotor_STAT "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_motorc_contrlmotor_runfl "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_inpf_motorlowVolatage_st "电机当前转速";
+CM_ SG_ 2147485448 TS8_motorc_shift_enable "电机当前转速";
+CM_ SG_ 2147485448 TS8_KI_init_flg "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_position_AD "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_KEY0N "电机当前转速";
+CM_ SG_ 2147485448 TS8_ReqMCU_cotrol_Mode "电机当前转速";
+CM_ SG_ 2147485448 TS8_inpd_HCUreqMCU_acce "电机当前转速";
+CM_ SG_ 2147485448 TS8_FabMCU_Work_Mode "电机当前转速";
+CM_ SG_ 2147485448 TS8_ReqMCU_Work_Mode "电机当前转速";
+CM_ SG_ 2147485448 TS8_TCU_targetGear_positionAD "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_A3922 "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_shift_motorPWM "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_shift_contrmotordir "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_PWM_total "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_KP_vaule "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_KI_vaule "电机当前转速";
+CM_ SG_ 2147485447 TS7_TCU_KD_vaule "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_motorc_posiADse_fault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_motor_Curret_Gear "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_MOS_MAXfault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_MOS_MINfault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_battery_motor_fault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_A3922_motor_fault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_shiftmotor_state "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_shift_positionstate "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_motor_temperfault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_movedir_fault1 "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_sf_MOS_MAXErrfault "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_rightErrCount_out "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_motor_faultstate "电机当前转速";
+CM_ SG_ 2147485446 TS6_TCU_leftErrCount_out "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_sifc_shift_status "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_shift_motorctarget "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_shift_MOT_tryOBD_step "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_Shift_exp_step "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_shift_Curret_Gear "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_shift_CurGearchangestate "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_shift_contrlmotor_STAT "电机当前转速";
+CM_ SG_ 2147485445 TS5_TCU_requseterror "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_study_outflag "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_gearstudy_state "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_wheelbake "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_studytarget_Gear "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_studystate "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_study_stateflag "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_gear2AD_Value "电机当前转速";
+CM_ SG_ 2147485444 TS4_TCU_gear1AD_Value "电机当前转速";
+CM_ SG_ 2147485443 TS3_TCU_torque_NM "电机当前转速";
+CM_ SG_ 2147485443 TS3_TCU_speed_rpm "电机当前转速";
+CM_ SG_ 2147485443 TS3_MOTO_torque_NM "电机当前转速";
+CM_ SG_ 2147485443 TS3_MOTO_speed_rpm "电机当前转速";
+CM_ SG_ 2147485442 TS2_MCU_fbtorque "电机当前转速";
+CM_ SG_ 2147485442 TS2_MCU_fbSpeed "电机当前转速";
+CM_ SG_ 2147485442 TS2_HCU_speed_rpm "电机当前转速";
+CM_ SG_ 2147485442 TS2_HCU_torque_NM "电机当前转速";
+CM_ SG_ 2147485441 TS1_TC1_inpd_SCUtTCU_requestGear "SCU请求档位";
+CM_ SG_ 2147485441 TS1_TC1_shiftgeartarget "目标档位";
+CM_ SG_ 2147485441 TS1_TC1_Spd_RPM "电机当前转速";
+CM_ SG_ 2147485441 TS1_TC1_shiftSYSstatus "电机当前转速";
+CM_ SG_ 2147485441 TS1_TC1_inpf_MCU_Modle "电机当前转速";
+CM_ SG_ 2147485441 TS1_TC1_inp_lowVolatage "电机当前转速";
+CM_ SG_ 2147485441 TS1_TC1_SCU_request "电机当前转速";
+CM_ BO_ 2431654055 "TCU1 -> VCU 状态报文（TCU_STATUS1）。ID=0x10F018A7，P=4，R=0，DP=0，PF=0xF0，PS=0x18，SA=167(0xA7)，PGN=61464，周期 20ms，DLC=8，Intel 字节序。
+来源：《大金龙TCU通讯协议-1.10》5.2 基本信息 ID 0x10F018A7。";
+CM_ SG_ 2431654055 TCU1_S1_Current_Gear_Status "当前挡位状态。000=空挡，001=1 挡，010=2 挡，011=3 挡，100=4 挡，101=5 挡，110=6 挡，111=倒挡。";
+CM_ SG_ 2431654055 TCU1_S1_ShiftStatus "换挡完成标志。00=换挡执行中，01=未动作或换挡已完成。";
+CM_ SG_ 2431654055 TCU1_S1_FaultLevel "故障等级。000=正常，001=一级故障，010=二级故障，011=三级故障（三级最严重）。";
+CM_ SG_ 2431654055 TCU1_S1_CurrentGearRatio "当前挡位速比。16bit，分辨率 0.001，偏移量 0；空挡 N/A（输出 0）。";
+CM_ SG_ 2431654055 TCU1_S1_OutputShaftSpeed "输出轴转速。16bit，1rpm/Bit，偏移量 -15000，范围 -15000~15000rpm。";
+CM_ SG_ 2431654055 TCU1_S1_FaultCode "故障代码 0~255，代码含义见《大金龙TCU通讯协议-1.10》附录一。";
+CM_ SG_ 2431654055 TCU1_S1_TCULife "TCU 循环计数器，0~255 循环累加。";
+CM_ SG_ 2431654055 TCU1_S1_Shift_Request "换挡请求。0=未请求，1=请求换挡。";
+CM_ SG_ 2431654055 TCU1_S1_TakePowerState "取力器状态。0=未挂上，1=挂上。";
+CM_ SG_ 2431654055 TCU1_S1_SpeedAdjDone "调速完成标志（协议 V1.09 新增，测试用）。0=调速未完成，1=调速完成。";
+CM_ SG_ 2431654055 TCU1_S1_Shifting_InProgress "变速箱进挡/脱挡过程中标志（协议 V1.09 新增，测试用）。0=变速箱在挡或处于空挡，1=变速箱处于进挡/脱挡过程。";
+CM_ BO_ 2365524176 "TCU1 -> MCU 控制指令（TCU_Command）。ID=0x0CFF08D0，P=3，R=0，DP=0，PF=0xFF，PS=0x08，SA=208(0xD0)，PGN=65288，周期 10ms，DLC=8，Intel 字节序。
+来源：《大金龙变速箱与电机通讯协议-To MCU-1.02》5.1 基本信息 ID 0xCFF08D0。";
+CM_ SG_ 2365524176 TCU1_Command_MCU_Enable "控制器使能指令（IGBT PWM 开关指令）。0=disable，1=enable。为 0 时控制器不工作、不输出电流；为 1 时按控制模式及指令工作。一般在预充完成、闭合主继电器之后发出。";
+CM_ SG_ 2365524176 TCU1_Command_Fault_Reset "控制器故障清除指令。0=disable，1=enable。置 1 时控制器无法使能，通常发 1~2 个周期后立即回 0。";
+CM_ SG_ 2365524176 TCU1_Command_Control_Mode "控制模式。0=Reserved（暂无用），1=Speed Control（转速控制），2=Torque Control（转矩控制），3=Active Discharge（主动放电，需同时 MCU_Enable=1 才生效）。";
+CM_ SG_ 2365524176 TCU1_Command_Live_Counter "循环计数器 Alive Rolling Counter，0~15 循环累加。";
+CM_ SG_ 2365524176 TCU1_Command_Demand_Limit_High "转矩/转速指令限值上限（正值）。12bit，1rpm/Bit，偏移量 0。转矩模式时限制转速，转速模式时限制转矩。（原 DBC 为 5/Bit，按 PDF 修正为 1/Bit）";
+CM_ SG_ 2365524176 TCU1_Command_Demand_Limit_low "转矩/转速指令限值下限（负值）。12bit，1rpm/Bit，偏移量 0。网络上发送正数值，电机控制器按负值执行（如转速模式下发送 200，表示转矩下限 -200Nm）。";
+CM_ SG_ 2365524176 TCU1_Command_Demand_Torque "需求转矩。16bit，1Nm/Bit，偏移量 -5000，范围 -5000~5000Nm。正负表示力矩方向，规定发动机旋转方向为正向。";
+CM_ SG_ 2365524176 TCU1_Command_Demand_Speed "需求转速。16bit，1rpm/Bit，偏移量 -15000，范围 -15000~15000rpm。正负表示电机旋转方向（与发动机正常转动方向同向为正）。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_CurrentGear "档位信号 Current_Gear。01=R 档，10=N 档，11=D 档，其他无效。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_HandBrake "手刹 Hand_Brake。0=手刹拉起，1=手刹放开。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_BrakePedal "脚刹 Brake_Pedal。0=无脚刹，1=有脚刹。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_SlopeSlip "是否启用防溜坡功能 Slope_Slip。0=无效，1=有效。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_Enable "电机控制器使能 MCU_Enable。0=不使能，1=使能。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_FaultReset "故障复位 PM_Fault_Reset。0=不使能，1=使能。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_ControlMode "控制模式 PM_Control_Mode。00=自由状态，01=转速控制，10=转矩控制，11=主动放电。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_LiveCounter "循环计数器 PM_Live_Counter，0~15 循环累加。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_DemandLimitHigh "电机转矩/转速上限值 PM_Demand_Limit_High。8bit，20/Bit，0~5000Nm(rpm)。注：如峰值转速超过 5000rpm，则分辨率按 60rpm/bit。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_DemandLimitLow "电机转矩/转速下限值 PM_Demand_Limit_Low。8bit，20/Bit，0~5000Nm(rpm)。注：如峰值转速超过 5000rpm，则分辨率按 60rpm/bit。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_DemandTorque "整车需求扭矩 PM_Demand_Torque。16bit，1Nm/bit，偏移量 -5000，范围 -5000~5000Nm。正负表示扭矩方向，规定使车辆前进加速的扭矩为正值。";
+CM_ SG_ 2432689559 VCU_MCU1_RL_DemandSpeed "整车需求转速 PM_Demand_Speed。16bit，1rpm/bit，偏移量 -15000，范围 -15000~15000rpm。正负表示电机旋转方向，规定使车辆前进的方向为正方向。";
+CM_ BO_ 2566907801 "MCU -> VCU 电机状态报文 2（PM_MCU_STATUS2）。ID=0x18FFE799，P=6，PGN=65511，周期 1000ms。
+来源：《大金龙纯电动电机通讯协议-2.08》5.7。原库周期为 100ms，已按协议修正为 1000ms。";
+CM_ SG_ 2566907801 MCU1_S2_L_MotorTemperature "电机绕组温度 PM_Motor_Temperature。8bit，1°C/bit，偏移量 -40。";
+CM_ SG_ 2566907801 MCU1_S2_L_MCUTemperature "控制器温度 PM_MCU_Temperature。8bit，1°C/bit，偏移量 -40。";
+CM_ SG_ 2566907801 MCU1_S2_L_TorqueLimitHigh "电机实际可发出转矩/转速上限值（协议原名 PM_Actual_Limit_High，本库沿用原信号名 TorqueLimitHigh）。16bit，1/Bit，0~5000Nm(rpm)。为控制器根据当前电机转速、母线电压、电机与控制器温度及自身保护等条件综合得出的当前可发出上限。";
+CM_ SG_ 2566907801 MCU1_S2_L_TorqueLimitLow "电机实际可发出转矩/转速下限值（协议原名 PM_Actual_Limit_Low，本库沿用原信号名 TorqueLimitLow）。16bit，1/Bit，偏移量 -5000，-5000~0Nm(rpm)。为控制器综合当前工况得出的当前可发出下限。";
+CM_ SG_ 2566907801 MCU1_S2_L_FailLevel "故障等级 PM_Fail_Grade。000=无故障，001=一级（轻微，仅报警），010=二级（较严重，限扭），011=三级（严重，撤扭、关管），其他无效。";
+CM_ SG_ 2566907801 MCU1_S2_L_State "驱动电机状态 PM_State。0x01=耗电，0x02=发电，0x03=关闭状态，0x04=准备状态，0xFE=异常，0xFF=无效。";
+CM_ BO_ 2566907545 "MCU -> VCU 电机状态报文 1（PM_MCU_STATUS1）。ID=0x18FFE699，P=6，PGN=65510，周期 10ms。
+来源：《大金龙纯电动电机通讯协议-2.08》5.6。原库定义（转速/电流位错位、缺 IGBT 使能与防溜坡状态）已按协议重建。";
+CM_ SG_ 2566907545 MCU1_S1_L_MotorSpeed "电机实际转速 PM_Motor_Speed。16bit，1rpm/bit，偏移量 -15000。正负表示电机旋转方向，规定使车辆前进的方向为正方向。";
+CM_ SG_ 2566907545 MCU1_S1_L_MotorTorque "电机实际扭矩 PM_Motor_Torque。16bit，1Nm/bit，偏移量 -5000。正负表示扭矩方向，规定使车辆前进加速的扭矩为正值。";
+CM_ SG_ 2566907545 MCU1_S1_L_ACCurrent "交流侧电流有效值 PM_Motor_AC_Current。16bit，0.1A/bit，偏移量 0。";
+CM_ SG_ 2566907545 MCU1_S1_L_ManufacturerCode "控制器厂家编号 Manufacturer_Information，详见另附文件。";
+CM_ SG_ 2566907545 MCU1_S1_L_Precharge "预充电允许 PM_Precharge_Allow。0=disable，1=enable。";
+CM_ SG_ 2566907545 MCU1_S1_L_Discharge "主动放电反馈 PM_ACtive_Discharge。0=disable，1=enable。";
+CM_ SG_ 2566907545 MCU1_S1_L_Enable "IGBT 使能状态反馈。协议原名 PM_IGBT_Enable，本库沿用原信号名 Enable 以免影响既有模型引用。0=disable，1=enable。";
+CM_ SG_ 2566907545 MCU1_S1_L_SlopeSlipState "防溜坡状态 Slope_Slip_State。0=无，1=正在防溜坡状态。";
+CM_ SG_ 2566907545 MCU1_S1_L_WorkMode "工作模式 PM_MCU_WorkMode。0000=初始化，0001=低压上电正常，0010=预留，0011=电机允许运行，0100=电机转速闭环运行，0101=电机转矩闭环运行，0110=主动放电，0111=下弱电（高压低于 36V），1000=错误，其他无效。";
+CM_ SG_ 2566907545 MCU1_S1_L_Life "电机心跳信号，0~15 循环累加。协议原名 PM_Live_counter，本库沿用原信号名 Life。";
+CM_ BO_ 2364543906 "TCU -> VCU 车辆姿态报文（TCU_SSI）。ID=0x0CF013A2，P=3，R=0，DP=0，PF=0xF0，PS=0x13，SA=162(0xA2)，PGN=61459，周期 100ms，DLC=8，Intel 字节序。Byte2~Byte3、Byte6~Byte7 为预留。
+来源：《大金龙TCU通讯协议-1.10》5.3（V1.10 新增报文）。
+注意：文档标注 SA=0xA2(162)，与协议第 3 节地址表（TCU=167/0xA7）不一致，此处按文档给出的 ID 建立；若实车 SA 为 0xA7，则实际 ID 应为 0x0CF013A7，需与供应商确认。";
+CM_ SG_ 2364543906 TCU_SSI_PitchAngle "Pitch_angle 汽车 X 轴与地平面的夹角（定义上坡角度为正）。16bit，分辨率 0.002，偏移量 -64，单位 deg，范围 -64~64.51。";
+CM_ SG_ 2364543906 TCU_SSI_PitchRate "Pitch_angle Figure of Merit 俯仰角速度（俯仰角一段时间内的变化速率，上坡增速为正）。16bit，分辨率 0.002，偏移量 -64，单位 deg/s，范围 -64~64.51。";
+CM_ BO_ 2566908057 "MCU -> VCU 电机状态报文 3（PM_MCU_STATUS3）。ID=0x18FFE899，P=6，PGN=65512，周期 1000ms。
+来源：《大金龙纯电动电机通讯协议-2.08》5.8（新增报文）。Byte0 为预留。";
+CM_ SG_ 2566908057 MCU1_S3_L_TroubleCode "故障代码 MCU_Trouble_Code。整车有定义时按整车定义发送，否则由厂家自定义并提供故障码表。";
+CM_ SG_ 2566908057 MCU1_S3_L_BUSCurrent "母线电流 PM_MCU_BUS_Current。16bit，0.1A/bit，偏移量 -800。驱动状态为正值，发电状态为负值。";
+CM_ SG_ 2566908057 MCU1_S3_L_BUSVoltage "母线电压 PM_MCU_BUS_Voltage。16bit，0.1V/bit，偏移量 0。";
+CM_ SG_ 2566908057 MCU1_S3_L_ProtocolVersion "通讯协议版本号 Protocol_Version。8bit，0.01/Bit，偏移量 2。";
+CM_ SG_ 2566908057 MCU1_S3_L_SoftwareInfo "电机控制器内部程序版本号 MCU_Software_Information，编码规则由控制器厂家设定。";
+CM_ BO_ 2566900633 "MCU -> VCU 软硬件版本信息（PM_MCU_Version_INFO）。ID=0x18FFCB99，P=6，PGN=65483，周期 5000ms。
+来源：《大金龙纯电动电机通讯协议-2.08》5.9（V2.07 新增）。
+该报文为多包结构：Byte0 为数据包序号，按序号复用 Byte1~Byte7（本库以 DBC 多路复用 M/m1~m3 表达）。包 1 = 软件版本号前 7 位，包 2 = 软件版本号后 4 位 + 版本日期（年/月/日），包 3 = 硬件版本号；各字节均按 ASCII 发送，未使用字节以空格 0x20 填充。";
+CM_ SG_ 2566900633 MCU1_VER_L_SeqNum "数据包序号 Sequence_Number。0x01=包序号 1，0x02=包序号 2，0x03=包序号 3。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_1 "软件版本号前 7 位第 1 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_2 "软件版本号前 7 位第 2 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_3 "软件版本号前 7 位第 3 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_4 "软件版本号前 7 位第 4 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_5 "软件版本号前 7 位第 5 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_6 "软件版本号前 7 位第 6 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer1_7 "软件版本号前 7 位第 7 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer2_1 "软件版本号后 4 位第 1 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer2_2 "软件版本号后 4 位第 2 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer2_3 "软件版本号后 4 位第 3 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_SwVer2_4 "软件版本号后 4 位第 4 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_Year "软件版本日期-年 Software_Version_Year。分辨率 1/Bit，偏移量 +2010，范围 2010~2265。";
+CM_ SG_ 2566900633 MCU1_VER_L_Month "软件版本日期-月 Software_Version_Month。";
+CM_ SG_ 2566900633 MCU1_VER_L_Day "软件版本日期-日 Software_Version_Day。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_1 "硬件版本号第 1 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_2 "硬件版本号第 2 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_3 "硬件版本号第 3 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_4 "硬件版本号第 4 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_5 "硬件版本号第 5 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_6 "硬件版本号第 6 字节（ASCII）。";
+CM_ SG_ 2566900633 MCU1_VER_L_HwVer_7 "硬件版本号第 7 字节（ASCII）。";
+CM_ BO_ 2566904729 "MCU -> VCU 能耗信息（PM_MCU_Energy_INFO）。ID=0x18FFDB99，P=6，PGN=65499，周期 5000ms。
+来源：《大金龙纯电动电机通讯协议-2.08》5.10（V2.08 新增，含回馈累计电量勘误）。";
+CM_ SG_ 2566904729 MCU1_ENG_L_TotalDriveEle "驱动总累计电量 Total_Drive_Ele_Quantity。19bit，5kWh/bit，0~0x7FFFE 有效，0x7FFFF 无效。";
+CM_ SG_ 2566904729 MCU1_ENG_L_TotalFeedbackEle "回馈总累计电量 Total_Feedback_Ele_Quantity。19bit，5kWh/bit。注：协议 Bit19~Bit37 共 19 位，但无效码给出 0x3FFFF（18 位），此处按 19 位建模。";
+CM_ SG_ 2566904729 MCU1_ENG_L_ThisDriveEle "本次驱动总累计电量 This_Total_Drive_Ele_Quantity。13bit，0.1kWh/bit，0~0x1FFE 有效，0x1FFF 无效。";
+CM_ SG_ 2566904729 MCU1_ENG_L_ThisFeedbackEle "本次回馈总累计电量 This_Total_Feedback_Ele_Quantity。13bit，0.1kWh/bit，0~0x1FFE 有效，0x1FFF 无效。";
+CM_ BO_ 2565873817 "MCU -> VCU 驱动电机生产信息 1（PM_Production_INF1）。ID=0x18F02099，P=6，PGN=0xF020，周期 10s（收到 VCU 查询指令后发送）。
+来源：《大金龙纯电动电机通讯协议-2.08》5.1。";
+CM_ SG_ 2565873817 MCU1_INF1_L_RatedVoltage "额定电压 Rated Voltage。16bit，0.1V/bit。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565873817 MCU1_INF1_L_MaxACCurrent "最大工作电流（默认交流）Max Working Current(AC)。16bit，0.1A/bit，偏移量 -1000。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565873817 MCU1_INF1_L_PeakPower "驱动电机峰值功率 PM Peak Power。16bit，1kW/bit。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565873817 MCU1_INF1_L_CoolingType "冷却方式代码 Type of cooling。01=水冷，02=风冷，FF=其他方式。";
+CM_ SG_ 2565873817 MCU1_INF1_L_MotorType "驱动电机型号代码 Type of PM，详见另附文件。";
+CM_ BO_ 2565874073 "MCU -> VCU 驱动电机生产信息 2（PM_Production_INF2）。ID=0x18F02199，P=6，PGN=0xF021，周期 10s（收到 VCU 查询指令后发送）。
+来源：《大金龙纯电动电机通讯协议-2.08》5.2。";
+CM_ SG_ 2565874073 MCU1_INF2_L_MaxSpeed "驱动电机最高转速 PM Maximum Speed。16bit，1r/min/bit，偏移量 -20000。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565874073 MCU1_INF2_L_PeakTorque "驱动电机峰值转矩 PM Peak Torque。16bit，0.1Nm/bit，偏移量 -2000。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565874073 MCU1_INF2_L_MaxTorque "驱动电机最大输出转矩 PM Maximum Torque。16bit，0.1Nm/bit，偏移量 -2000。0xFFFE 异常，0xFFFF 无效。";
+CM_ SG_ 2565874073 MCU1_INF2_L_RatedPower "驱动电机额定功率 PM Rated Power。16bit，1kW/bit。0xFFFE 异常，0xFFFF 无效。";
+CM_ BO_ 2565874329 "MCU -> VCU 驱动电机生产信息 3（PM_Production_INF3）。ID=0x18F02299，P=6，PGN=0xF022，周期 10s。协议 5.3 规定该报文 8 个字节全部预留、填充 0xFF，故本库不定义信号。";
+CM_ BO_ 2566815895 "VCU -> HVCM/BMS/TM 传递查询指令（Refer_Order）。ID=0x18FE8097，P=6，PGN=0xFE80，不定时发送。
+来源：《大金龙纯电动电机通讯协议-2.08》5.4。Byte1、Byte3~Byte7 预留。";
+CM_ SG_ 2566815895 VCU_REFER_DataValidFlag "数据有效性标志位 Data_valid_Flag，每 bit 表示后续对应字节是否有效。bit1=1 表示 Byte2 数据有效，bit2~bit7 预留填 0。";
+CM_ SG_ 2566815895 VCU_REFER_PMProductionINF "查询电机生产信息 PM_Production_INF。1=开始发送（周期 10S），0=停止发送，其他数据保留。";
+BA_DEF_ BO_  "NmMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagState" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagRequest" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagResponse" ENUM  "No","Yes";
+BA_DEF_ BO_  "GenMsgSendType" ENUM  "cyclic","Event","IfActive","OnRequest","CA","CE","NoMsgSendType";
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 0;
+BA_DEF_ SG_  "GenSigSendType" ENUM  "cyclic","OnChange","OnWrite","IfActive","OnChangeWithRepetition","OnWriteWithRepetition","IfActiveWithRepetition","NoSigSendType","OnChangeAndIfActive","OnChangeAndIfActiveWithRepetition","CA","CE","Event";
+BA_DEF_ SG_  "GenSigStartValue" INT 0 0;
+BA_DEF_ SG_  "GenSigInactiveValue" INT 0 0;
+BA_DEF_ BO_  "GenMsgCycleTimeFast" INT 0 0;
+BA_DEF_ BO_  "GenMsgNrOfRepetition" INT 0 0;
+BA_DEF_ BO_  "GenMsgDelayTime" INT 0 0;
+BA_DEF_  "DBName" STRING ;
+BA_DEF_ SG_  "SPN" INT 0 0;
+BA_DEF_  "NMIdType" ENUM  "0: standard (11 bit, default)","1: extended (29 bit)";
+BA_DEF_  "NmMessageCount" INT 0 256;
+BA_DEF_ BU_  "NmNode" ENUM  "No","Yes";
+BA_DEF_  "NmBaseAddress" HEX 0 536870911;
+BA_DEF_ SG_  "GenSigEVName" STRING ;
+BA_DEF_ BO_  "GenMsgStartDelayTime" INT 0 10000;
+BA_DEF_ SG_  "GenSigILSupport" ENUM  "Yes","No";
+BA_DEF_ BO_  "GenMsgILSupport" ENUM  "Yes","No";
+BA_DEF_ BO_  "GenMsgRequestable" INT 0 1;
+BA_DEF_ BO_  "VFrameFormat" ENUM  "StandardCAN","ExtendedCAN","reserved","J1939PG";
+BA_DEF_ BU_  "NodeLayerModules" STRING ;
+BA_DEF_ BU_  "NmStationAddress" INT 0 255;
+BA_DEF_ BU_  "NmJ1939AAC" INT 0 1;
+BA_DEF_ BU_  "NmJ1939IndustryGroup" INT 0 7;
+BA_DEF_ BU_  "NmJ1939System" INT 0 127;
+BA_DEF_ BU_  "NmJ1939SystemInstance" INT 0 15;
+BA_DEF_ BU_  "NmJ1939Function" INT 0 255;
+BA_DEF_ BU_  "NmJ1939FunctionInstance" INT 0 7;
+BA_DEF_ BU_  "NmJ1939ECUInstance" INT 0 3;
+BA_DEF_ BU_  "NmJ1939ManufacturerCode" INT 0 2047;
+BA_DEF_ BU_  "NmJ1939IdentityNumber" INT 0 2097151;
+BA_DEF_ BU_  "ECU" STRING ;
+BA_DEF_  "DatabaseVersion" STRING ;
+BA_DEF_  "BusType" STRING ;
+BA_DEF_  "ProtocolType" STRING ;
+BA_DEF_ SG_  "SystemSignalLongSymbol" STRING ;
+BA_DEF_DEF_  "NmMessage" "No";
+BA_DEF_DEF_  "DiagState" "No";
+BA_DEF_DEF_  "DiagRequest" "No";
+BA_DEF_DEF_  "DiagResponse" "No";
+BA_DEF_DEF_  "GenMsgSendType" "cyclic";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "GenSigSendType" "cyclic";
+BA_DEF_DEF_  "GenSigStartValue" 0;
+BA_DEF_DEF_  "GenSigInactiveValue" 0;
+BA_DEF_DEF_  "GenMsgCycleTimeFast" 0;
+BA_DEF_DEF_  "GenMsgNrOfRepetition" 0;
+BA_DEF_DEF_  "GenMsgDelayTime" 0;
+BA_DEF_DEF_  "DBName" "";
+BA_DEF_DEF_  "SPN" 0;
+BA_DEF_DEF_  "NMIdType" "0: standard (11 bit, default)";
+BA_DEF_DEF_  "NmMessageCount" 128;
+BA_DEF_DEF_  "NmNode" "No";
+BA_DEF_DEF_  "NmBaseAddress" 0;
+BA_DEF_DEF_  "GenSigEVName" "Env@Nodename_@Signame";
+BA_DEF_DEF_  "GenMsgStartDelayTime" 0;
+BA_DEF_DEF_  "GenSigILSupport" "Yes";
+BA_DEF_DEF_  "GenMsgILSupport" "Yes";
+BA_DEF_DEF_  "GenMsgRequestable" 1;
+BA_DEF_DEF_  "VFrameFormat" "J1939PG";
+BA_DEF_DEF_  "NodeLayerModules" "oseknm01.dll,CANoeILNLVector.dll,J1939_IL.dll";
+BA_DEF_DEF_  "NmStationAddress" 254;
+BA_DEF_DEF_  "NmJ1939AAC" 0;
+BA_DEF_DEF_  "NmJ1939IndustryGroup" 0;
+BA_DEF_DEF_  "NmJ1939System" 0;
+BA_DEF_DEF_  "NmJ1939SystemInstance" 0;
+BA_DEF_DEF_  "NmJ1939Function" 0;
+BA_DEF_DEF_  "NmJ1939FunctionInstance" 0;
+BA_DEF_DEF_  "NmJ1939ECUInstance" 0;
+BA_DEF_DEF_  "NmJ1939ManufacturerCode" 0;
+BA_DEF_DEF_  "NmJ1939IdentityNumber" 0;
+BA_DEF_DEF_  "ECU" "";
+BA_DEF_DEF_  "DatabaseVersion" "";
+BA_DEF_DEF_  "BusType" "";
+BA_DEF_DEF_  "ProtocolType" "";
+BA_DEF_DEF_  "SystemSignalLongSymbol" "";
+BA_ "DBName" "EP35D4_KL_V2";
+BA_ "NmStationAddress" BU_ TCU2 208;
+BA_ "NmStationAddress" BU_ TCU1 167;
+BA_ "NmStationAddress" BU_ VCU 151;
+BA_ "NmStationAddress" BU_ MCU 153;
+BA_ "GenMsgCycleTime" BO_ 2431653783 20;
+BA_ "VFrameFormat" BO_ 2431653783 1;
+BA_ "GenMsgCycleTime" BO_ 2147484168 10;
+BA_ "VFrameFormat" BO_ 2147484168 1;
+BA_ "VFrameFormat" BO_ 2147485448 1;
+BA_ "VFrameFormat" BO_ 2147485447 1;
+BA_ "VFrameFormat" BO_ 2147485446 1;
+BA_ "VFrameFormat" BO_ 2147485445 1;
+BA_ "VFrameFormat" BO_ 2147485444 1;
+BA_ "VFrameFormat" BO_ 2147485443 1;
+BA_ "VFrameFormat" BO_ 2147485442 1;
+BA_ "VFrameFormat" BO_ 2147485441 1;
+BA_ "GenMsgCycleTime" BO_ 2147485441 10;
+BA_ "DiagResponse" BO_ 2147485441 1;
+BA_ "DiagState" BO_ 2147485441 1;
+BA_ "VFrameFormat" BO_ 2431654055 1;
+BA_ "GenMsgCycleTime" BO_ 2431654055 20;
+BA_ "GenMsgCycleTime" BO_ 2365524176 10;
+BA_ "VFrameFormat" BO_ 2365524176 1;
+BA_ "GenMsgCycleTime" BO_ 2432689559 10;
+BA_ "VFrameFormat" BO_ 2432689559 1;
+BA_ "GenMsgCycleTime" BO_ 2566907801 1000;
+BA_ "VFrameFormat" BO_ 2566907801 1;
+BA_ "GenMsgCycleTime" BO_ 2566907545 10;
+BA_ "VFrameFormat" BO_ 2566907545 1;
+BA_ "VFrameFormat" BO_ 2364543906 1;
+BA_ "GenMsgCycleTime" BO_ 2364543906 100;
+BA_ "GenMsgCycleTime" BO_ 2566908057 1000;
+BA_ "VFrameFormat" BO_ 2566908057 1;
+BA_ "GenMsgCycleTime" BO_ 2566900633 5000;
+BA_ "VFrameFormat" BO_ 2566900633 1;
+BA_ "GenMsgCycleTime" BO_ 2566904729 5000;
+BA_ "VFrameFormat" BO_ 2566904729 1;
+BA_ "GenMsgCycleTime" BO_ 2565873817 10000;
+BA_ "VFrameFormat" BO_ 2565873817 1;
+BA_ "GenMsgCycleTime" BO_ 2565874073 10000;
+BA_ "VFrameFormat" BO_ 2565874073 1;
+BA_ "GenMsgCycleTime" BO_ 2565874329 10000;
+BA_ "VFrameFormat" BO_ 2565874329 1;
+BA_ "GenMsgCycleTime" BO_ 2566815895 0;
+BA_ "VFrameFormat" BO_ 2566815895 1;
+BA_ "GenSigStartValue" SG_ 2431653783 VCU_TCU1_MotorTorque_Fb 5000;
+BA_ "GenSigStartValue" SG_ 2431653783 VCU_TCU1_MotorSpeed_Fb 15000;
+BA_ "GenSigStartValue" SG_ 2431654055 TCU1_S1_OutputShaftSpeed 15000;
+BA_ "GenSigStartValue" SG_ 2365524176 TCU1_Command_Demand_Torque 5000;
+BA_ "GenSigStartValue" SG_ 2365524176 TCU1_Command_Demand_Speed 15000;
+BA_ "GenSigStartValue" SG_ 2432689559 VCU_MCU1_RL_DemandTorque 5000;
+BA_ "GenSigStartValue" SG_ 2432689559 VCU_MCU1_RL_DemandSpeed 15000;
+BA_ "GenSigStartValue" SG_ 2566907801 MCU1_S2_L_MotorTemperature 40;
+BA_ "GenSigStartValue" SG_ 2566907801 MCU1_S2_L_MCUTemperature 40;
+BA_ "GenSigStartValue" SG_ 2566907801 MCU1_S2_L_TorqueLimitLow 5000;
+BA_ "GenSigStartValue" SG_ 2566907545 MCU1_S1_L_MotorSpeed 15000;
+BA_ "GenSigStartValue" SG_ 2566907545 MCU1_S1_L_MotorTorque 5000;
+BA_ "GenSigStartValue" SG_ 2364543906 TCU_SSI_PitchAngle 32000;
+BA_ "GenSigStartValue" SG_ 2364543906 TCU_SSI_PitchRate 32000;
+BA_ "GenSigStartValue" SG_ 2566908057 MCU1_S3_L_BUSCurrent 8000;
+VAL_ 2431653783 VCU_TCU1_PTOSolenoidCmd 1 "闭合" 0 "断开" ;
+VAL_ 2431653783 VCU_TCU1_TakePowerState 3 "预留" 2 "行车取力" 1 "驻车取力" 0 "无取力" ;
+VAL_ 2431653783 VCU_TCU1_EPMode 1 "生效" 0 "未生效" ;
+VAL_ 2431653783 VCU_TCU1_MMinus 1 "请求降档" 0 "未请求" ;
+VAL_ 2431653783 VCU_TCU1_MPlus 1 "请求升档" 0 "未请求" ;
+VAL_ 2431653783 VCU_TCU1_AM 1 "手动换挡状态有效" 0 "手动换挡状态无效" ;
+VAL_ 2431653783 VCU_TCU1_TraControlMode 1 "变速箱自主控制换挡" 0 "通过目标档位指令控制变速箱动作" ;
+VAL_ 2431653783 VCU_TCU1_ShiftAllow 3 "预留" 2 "无响应" 1 "允许换挡" 0 "不允许换挡" ;
+VAL_ 2431653783 VCU_TCU1_Brake 1 "制动踏板踩下" 0 "制动踏板未踩下" ;
+VAL_ 2431653783 VCU_TCU1_Ready 1 "ready" 0 "未ready" ;
+VAL_ 2431653783 VCU_TCU1_ParkBrake 1 "手刹放开" 0 "手刹拉起" ;
+VAL_ 2431653783 VCU_TCU1_TargetGear 7 "倒挡" 6 "6挡" 5 "5挡" 4 "4挡" 3 "3挡" 2 "2挡" 1 "1挡" 0 "空挡" ;
+VAL_ 2431653783 VCU_TCU1_GearPosition 3 "D前进挡" 2 "N空挡" 1 "R倒车档" ;
+VAL_ 2147484168 TR1_studyRequest 1 "enable" 0 "disable" ;
+VAL_ 2147484168 TR1_CANbug 1 "enable" 0 "disable" ;
+VAL_ 2147484168 TR1_MOTORtest 3 "RIGHT" 2 "LEFT" 1 "STOP" 0 "RUN" ;
+VAL_ 2147485448 TS8_FabMCU_Work_Mode 7 "保留" 6 "保留" 5 "保留" 4 "反转发电" 3 "反转电动" 2 "正转发电" 1 "正转电动" 0 "自由Free" ;
+VAL_ 2147485448 TS8_ReqMCU_Work_Mode 7 "保留" 6 "保留" 5 "保留" 4 "反转发电" 3 "反转电动" 2 "正转发电" 1 "正转电动" 0 "自由Free" ;
+VAL_ 2147485447 TS7_TCU_shift_contrmotordir 2 "RIGHTHANED" 1 "LEFTHANDED" 0 "NORUNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_motorc_posiADse_fault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_motor_Curret_Gear 255 "R" 254 "R1" 16 "Description for the value '0x10'" 15 "Description for the value '0xF'" 14 "Description for the value '0xE'" 11 "P" 10 "Gear22" 9 "Gear11" 8 "NP" 7 "NN" 6 "D" 5 "Gear5" 4 "Gear4" 3 "Gear3" 2 "Gear2" 1 "Gear1" 0 "N" ;
+VAL_ 2147485446 TS6_TCU_sf_MOS_MAXfault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_MOS_MINfault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_battery_motor_fault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_A3922_motor_fault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_shiftmotor_state 6 "shiftMotorERR" 5 "shiftTEMPERR" 4 "shifting" 3 "shiftERR" 2 "shiftTry" 1 "shiftflagOK" 0 "default" ;
+VAL_ 2147485446 TS6_TCU_shift_positionstate 6 "shiftMotorERR" 5 "shiftTEMPERR" 4 "shiftERR" 3 "shiftComplete" 2 "shiftPreComplete" 1 "shifting" 0 "NOshiftact" ;
+VAL_ 2147485446 TS6_TCU_sf_motor_temperfault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_movedir_fault1 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_sf_MOS_MAXErrfault 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485446 TS6_TCU_motor_faultstate 3 "MOTOR_ERR" 2 "TEMPERAT_ERR" 1 "TEMPERAT_WARN" 0 "NOWARNNING" ;
+VAL_ 2147485445 TS5_TCU_sifc_shift_status 6 "FlagsystemErroL_FORCE_N_ERR" 5 "FlagsystemErroL_Actuatorfailure" 4 "FlagsystemErroL_EXTERNHOLD" 3 "FlagsystemErroL_STOPERR" 2 "FlagsystemErroL_Err" 1 "FlagsystemErroL_Warn" 0 "FlagsystemErroL_NOwarn" ;
+VAL_ 2147485445 TS5_TCU_shift_motorctarget 255 "R" 254 "R1" 16 "Description for the value '0x10'" 15 "Description for the value '0xF'" 14 "Description for the value '0xE'" 11 "P" 10 "Gear22" 9 "Gear11" 8 "NP" 7 "NN" 6 "D" 5 "Gear5" 4 "Gear4" 3 "Gear3" 2 "Gear2" 1 "Gear1" 0 "N" ;
+VAL_ 2147485445 TS5_TCU_shift_MOT_tryOBD_step 12 "Req_OBD_OUT_state" 11 "Req_OBD_IN_state" 1 "Req_OBD_CongN_state" 0 "NO_Req" ;
+VAL_ 2147485445 TS5_TCU_Shift_exp_step 13 "Description for the value '0xD'" 12 "Req_OBD_OUT_static" 11 "Req_OBD_IN_static" 10 "Req_OBD_static" 9 "Req_MCU_Contrl_Releas" 8 "Req_CHANGE_comp" 7 "Req_UP_Torque" 6 "Req_IN_GEAR" 5 "Req_SPEED" 4 "Req_OUT_GEER" 3 "Req_down_Torque" 2 "Req_change" 1 "Pre_change" 0 "NO_Req" ;
+VAL_ 2147485445 TS5_TCU_shift_Curret_Gear 255 "R" 254 "R1" 16 "Description for the value '0x10'" 15 "Description for the value '0xF'" 14 "Description for the value '0xE'" 11 "P" 10 "Gear22" 9 "Gear11" 8 "NP" 7 "NN" 6 "D" 5 "Gear5" 4 "Gear4" 3 "Gear3" 2 "Gear2" 1 "Gear1" 0 "N" ;
+VAL_ 2147485445 TS5_TCU_shift_CurGearchangestate 20 "TargetRtoR" 19 "Target2to2" 18 "Target1to1" 17 "TargetNtoN" 16 "TargetOBDwarn" 15 "TargetOBDSTOP" 14 "TargetOBDNOchge" 13 "TargetNOchge" 12 "TargetChge" 11 "TargetRtoN" 10 "TargetRto1" 9 "TargetNtoR" 8 "TargetNto2" 7 "TargetNto1" 6 "Target2toR" 5 "Target2toN" 4 "Target2to1" 3 "Target1toR" 2 "Target1toN" 1 "Target1to2" 0 "TargetNOchange" ;
+VAL_ 2147485445 TS5_TCU_shift_contrlmotor_STAT 3 "COMP" 2 "RUN" 1 "REQRUN" 0 "STOP" ;
+VAL_ 2147485444 TS4_TCU_studytarget_Gear 255 "R" 254 "R1" 16 "Description for the value '0x10'" 15 "Description for the value '0xF'" 14 "Description for the value '0xE'" 11 "P" 10 "Gear22" 9 "Gear11" 8 "NP" 7 "NN" 6 "D" 5 "Gear5" 4 "Gear4" 3 "Gear3" 2 "Gear2" 1 "Gear1" 0 "N" ;
+VAL_ 2147485444 TS4_TCU_studystate 6 "FlagRunState_res" 5 "FlagRunState_overtime" 4 "FlagRunState_suspend" 3 "FlagRunState_comp" 2 "FlagRunState_stop" 1 "FlagRunState_running" 0 "deflaut" ;
+VAL_ 2147485441 TS1_TC1_inpd_SCUtTCU_requestGear 254 "Error" 252 "D" 249 "M+1" 248 "M+2" 247 "M-1" 246 "M-2" 224 "No_Command" 223 "R" 125 "N" 0 "default" ;
+VAL_ 2147485441 TS1_TC1_shiftgeartarget 0 "N" 1 "Gear1" 2 "Gear2" 3 "Gear3" 4 "Gear4" 5 "Gear5" 6 "D" 7 "NN" 8 "NP" 9 "Gear11" 10 "Gear22" 11 "P" 14 "Description for the value '0xE'" 15 "Description for the value '0xF'" 16 "Description for the value '0x10'" 254 "R1" 255 "R" ;
+VAL_ 2147485441 TS1_TC1_shiftSYSstatus 6 "FORCE_N_ERR" 5 "Actuatorfailure" 4 "EXTERNHOLD" 3 "STOPERR" 2 "Err" 1 "Warn" 0 "NOwarn" ;
+VAL_ 2147485441 TS1_TC1_inpf_MCU_Modle 3 "freemodel" 2 "speedmodel" 1 "torquemodel" 0 "res" ;
+VAL_ 2431654055 TCU1_S1_Current_Gear_Status 7 "倒挡" 6 "6挡" 5 "5挡" 4 "4挡" 3 "3挡" 2 "2挡" 1 "1挡" 0 "空挡" ;
+VAL_ 2431654055 TCU1_S1_ShiftStatus 1 "未动作或换挡已完成" 0 "换挡执行中" ;
+VAL_ 2431654055 TCU1_S1_FaultLevel 3 "三级故障" 2 "二级故障" 1 "一级故障" 0 "正常" ;
+VAL_ 2431654055 TCU1_S1_Shift_Request 1 "请求换挡" 0 "未请求" ;
+VAL_ 2431654055 TCU1_S1_TakePowerState 1 "挂上" 0 "未划上" ;
+VAL_ 2431654055 TCU1_S1_SpeedAdjDone 1 "调速完成" 0 "调速未完成" ;
+VAL_ 2431654055 TCU1_S1_Shifting_InProgress 1 "进档/脱档过程中" 0 "在档或空档" ;
+VAL_ 2365524176 TCU1_Command_MCU_Enable 1 "enable" 0 "disable" ;
+VAL_ 2365524176 TCU1_Command_Fault_Reset 1 "enable" 0 "disable" ;
+VAL_ 2365524176 TCU1_Command_Control_Mode 3 "Active Discharge" 2 "Torque Control" 1 "Speed Control" 0 "Reserved" ;
+VAL_ 2432689559 VCU_MCU1_RL_CurrentGear 3 "D挡" 2 "N挡" 1 "R挡" ;
+VAL_ 2432689559 VCU_MCU1_RL_HandBrake 1 "手刹放开" 0 "手刹拉起" ;
+VAL_ 2432689559 VCU_MCU1_RL_BrakePedal 1 "有脚刹" 0 "无脚刹" ;
+VAL_ 2432689559 VCU_MCU1_RL_SlopeSlip 1 "有效" 0 "无效" ;
+VAL_ 2432689559 VCU_MCU1_RL_Enable 1 "使能" 0 "不使能" ;
+VAL_ 2432689559 VCU_MCU1_RL_FaultReset 1 "使能" 0 "不使能" ;
+VAL_ 2432689559 VCU_MCU1_RL_ControlMode 3 "主动放电" 2 "转矩控制" 1 "转速控制" 0 "自由状态" ;
+VAL_ 2566907801 MCU1_S2_L_FailLevel 3 "三级故障" 2 "二级故障" 1 "一级故障" 0 "无故障" ;
+VAL_ 2566907801 MCU1_S2_L_State 255 "无效" 254 "异常" 4 "准备状态" 3 "关闭状态" 2 "发电" 1 "耗电" ;
+VAL_ 2566907545 MCU1_S1_L_Precharge 1 "enable" 0 "disable" ;
+VAL_ 2566907545 MCU1_S1_L_Discharge 1 "enable" 0 "disable" ;
+VAL_ 2566907545 MCU1_S1_L_Enable 1 "enable" 0 "disable" ;
+VAL_ 2566907545 MCU1_S1_L_SlopeSlipState 1 "正在防溜坡状态" 0 "无" ;
+VAL_ 2566907545 MCU1_S1_L_WorkMode 8 "错误" 7 "下弱电（高压低于36V）" 6 "主动放电" 5 "电机转矩闭环运行" 4 "电机转速闭环运行" 3 "电机允许运行" 2 "预留" 1 "低压上电正常" 0 "初始化" ;
+VAL_ 2566900633 MCU1_VER_L_SeqNum 3 "包3" 2 "包2" 1 "包1" ;
+VAL_ 2565873817 MCU1_INF1_L_CoolingType 255 "其他方式" 2 "风冷" 1 "水冷" ;
+VAL_ 2566815895 VCU_REFER_PMProductionINF 1 "开始发送" 0 "停止发送" ;
+

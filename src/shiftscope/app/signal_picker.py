@@ -723,6 +723,9 @@ class SignalPickerPanel(QWidget):
             # ---- 轴：仅阶段 且 表头轴开关=有 → 2轴/4轴 下拉；否则 / ----
             if kind == KIND_PHASE and self._axis_enabled and not continuous:
                 if not isinstance(self.values_table.cellWidget(r, COL_AXIS), QComboBox):
+                    axis_item = self.values_table.item(r, COL_AXIS)
+                    if axis_item is not None:
+                        axis_item.setText("")  # 避免 "/" 与 combo 叠加渲染
                     combo = QComboBox()
                     combo.addItem("2轴", "2轴")
                     combo.addItem("4轴", "4轴")
@@ -749,6 +752,11 @@ class SignalPickerPanel(QWidget):
                 existing.setCurrentIndex(existing.findData(saved))
                 existing.blockSignals(False)
             return
+        # 先清空底层 item 文本：曾为「/」时 QTableWidget 会把 item 文本与
+        # cellWidget 叠加渲染，出现「/1」「/2」这种错误显示。
+        item = self.values_table.item(row, COL_ORDINAL)
+        if item is not None:
+            item.setText("")
         combo = QComboBox()
         for n in range(_ORDINAL_MIN, _ORDINAL_MAX + 1):
             combo.addItem(str(n), n)

@@ -49,18 +49,35 @@ def _read_text(path: str) -> str:
     return raw.decode(encoding, errors="replace")
 
 
-def _locate_header(lines: list[str], fmt: str, path: str) -> int:
-    """定位表头行行号：asci 在前 60 行内找 Tab 首字段为 time 的行；csv 取首个非空行。"""
+def _iter_lines(text: str):
+    """逐行迭代文本（不物化整份 splitlines 列表，避免大文件多一份字符串对象）。"""
+    pos = 0
+    while pos < len(text):
+        nl = text.find("\n", pos)
+        if nl < 0:
+            yield text[pos:]
+            return
+        yield text[pos:nl]
+        pos = nl + 1
+
+
+def _locate_header(text: str, fmt: str, path: str) -> tuple[int, str]:
+    """定位表头行：asci 在前 60 行内找 Tab 首字段为 time 的行；csv 取首个非空行。
+
+    返回 (行号, 表头文本)。只扫描所需行，不复制整份文件。
+    """
     if fmt == "asci":
-        for idx, line in enumerate(lines[:_ASCI_SCAN_LINES]):
+        for idx, line in enumerate(_iter_lines(text)):
+            if idx >= _ASCI_SCAN_LINES:
+                break
             if line.split("\t")[0].strip().lower() == "time":
-                return idx
+                return idx, line
         raise FormatNotRecognizedError(
             f"ASCI 文件 {path} 前 {_ASCI_SCAN_LINES} 行内未找到 time 表头行"
         )
-    for idx, line in enumerate(lines):
+    for idx, line in enumerate(_iter_lines(text)):
         if line.strip():
-            return idx
+            return idx, line
     raise FormatNotRecognizedError(f"CSV 文件 {path} 为空")
 
 
@@ -112,10 +129,7 @@ def open_text(path: str, fmt: str) -> DataBundle:
 
     abspath = os.path.abspath(path)
     text = _read_text(abspath)
-    lines = text.splitlines()
-    header_idx = _locate_header(lines, fmt, abspath)
-
-    header_line = lines[header_idx]
+    header_idx, header_line = _locate_header(text, fmt, abspath)
     delim = detect_delimiter(header_line)
     if delim is None:
         raise FormatNotRecognizedError(f"{abspath} 表头行无可用分隔符: {header_line!r}")
@@ -127,7 +141,12 @@ def open_text(path: str, fmt: str) -> DataBundle:
     ncols = len(header)
     data_cols = [j for j in range(ncols) if j != time_col]
 
-    body = "\n".join(lines[header_idx:])
+    # 直接从原文切出「表头行起的剩余文本」，不再 splitlines+join 两份全量副本
+    pos = 0
+    for _ in range(header_idx):
+        pos = text.find("\n", pos) + 1
+    body = text[pos:]
+    del text  # 释放解码后的整份文本，pandas 读取期间只保留 body 一份
     try:
         df = pd.read_csv(
             io.StringIO(body),
@@ -203,7 +222,7 @@ def open_text(path: str, fmt: str) -> DataBundle:
                 sample_count=int(t_arr.size),
                 t_min=float(t_arr[0]) if t_arr.size else 0.0,
                 t_max=float(t_arr[-1]) if t_arr.size else 0.0,
-                **meta_kwargs(v_arr),
+                **meta_kwargs(v_arr, name=name),
             )
         )
     recording = Recording(file=abspath, format=fmt, catalog=catalog, series=series)

@@ -72,6 +72,9 @@ class ChannelConfig:
     abnormal_thresholds_ms: dict[str, float] = field(default_factory=dict)  # 本通道：阶段名 → 阈值（兼容旧配置）
     # 「先选信号再选含义」的细粒度阈值：abnormal_key(signal, phase) → 阈值
     abnormal_signal_thresholds: dict[str, float] = field(default_factory=dict)
+    # 数值范围异常：signal → (min, max)。事件窗口内任意采样点越界即异常；
+    # 任一侧为 None 表示该侧不限制。单位随信号本身（不要求 ms）。
+    abnormal_value_ranges: dict[str, tuple[float | None, float | None]] = field(default_factory=dict)
 
 
 @dataclass
@@ -164,6 +167,9 @@ class EngineConfig:
                     "other_signals": list(c.other_signals),
                     "abnormal_thresholds_ms": dict(c.abnormal_thresholds_ms),
                     "abnormal_signal_thresholds": dict(c.abnormal_signal_thresholds),
+                    "abnormal_value_ranges": {
+                        k: list(v) for k, v in c.abnormal_value_ranges.items()
+                    },
                 }
                 for c in self.channels
             ],
@@ -205,6 +211,14 @@ class EngineConfig:
                 },
                 abnormal_signal_thresholds={
                     k: float(v) for k, v in (c.get("abnormal_signal_thresholds") or {}).items()
+                },
+                abnormal_value_ranges={
+                    str(k): (
+                        (float(v[0]) if v[0] is not None else None,
+                         float(v[1]) if v[1] is not None else None)
+                        if isinstance(v, (list, tuple)) and len(v) == 2 else (None, None)
+                    )
+                    for k, v in (c.get("abnormal_value_ranges") or {}).items()
                 },
             )
             for c in d.get("channels", [])

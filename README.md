@@ -1,134 +1,209 @@
-# ShiftScope 整合版
+# ShiftScope
 
-把散落的换挡统计脚本整合成一个**可多项适配的桌面软件**。没有"选版本/选模式"这一步：
-用户给信号和值打语义标签，软件按标签编排输出。
+**换挡统计桌面软件**：把散落的换挡统计脚本整合成一个由「值语义」驱动的桌面工具。
+没有预设、没有版本识别、没有 if-else 模式分支——用户对信号的每个出现值标注语义，
+软件按标注动态生成两张统计表。
 
-## 使用步骤
+- GitHub 仓库：<https://github.com/Xwj-art/ShiftScope>
+- 技术栈：Python 3.11+ / PySide6 / numpy / pandas / cantools / asammdf
+- 用户使用说明：[docs/用户指南.md](docs/用户指南.md)
+- 架构与接口契约：[docs/架构设计.md](docs/架构设计.md)、[docs/接口契约.md](docs/接口契约.md)
 
-1. 打开原始数据文件（MDF/MF4/MDF3 `.dat`、BLF、ASC、ETAS ASCI、CSV；BLF/ASC 需选 DBC），
-   可一次多选；「全选文件 / 清空文件选择」和每行的勾选框控制哪些文件参与**加载与分析**。
-   点击「加载文件」只加载当前勾选的文件，取消勾选的文件不会被解析；新勾选但未加载的文件会提示先加载。
-   多文件共用同一 DBC/处理流程时：**信号只列一次**（同名合并，样本数合计、显示文件数），
-   标注一次即对所有文件生效，输出表用「文件」列区分来源。
-   → 软件列出全部信号与每个信号**出现过的值**（含对应的真实数值码）。
-2. 信号树支持按名字搜索（**默认勾选正则**、忽略大小写；提示文字会随开关切换，
-   正则模式下若输入 `*targetG*` 会自动按通配兜底），
-   右键可复制信号名；「全选(当前筛选)」只作用于搜索出来的信号。
-   勾选信号后，在「出现值目录」里给值标语义类型（**档位 / 阶段 / 其他**三档）：
-   改一个值的类型，同信号名所有值一起变。档位只填档序号（下拉 -1~8，含义列固定 /，档位名自动生成）；
-   阶段含义从 6 项里选（降扭/摘档/调速/进档/升扭/其他）；其他类型才可自由填写含义；
-   连续量信号（温度等）只给一行，含义可手填（如「温度」）。
-   表头「轴」下拉选「无」→ 轴列全填 /；选「有」→ 每行可选 2轴/4轴。
-   表里「真实值」列显示枚举对应的数值码；「角色」列只读，显示信号在通道中的用途。
-   最后在通道面板选 当前档 / 目标档 / 换挡状态信号（均单选），可加「其他信号」（温度/扭矩等，可多选）；
-   通道名可改成「中桥」「后桥」，一个通道=一套机构。
-   三个区域标题右侧的 ▾/▸ 可折叠；区块间分隔条可拖动放大。
-   步骤②顶部提供「保存配置 / 导出配置为文件… / 导入配置…」：保存的是用户当前标注、
-   通道角色和阈值；**不会自动套用**，只有主动点击导入时才恢复，不内置任何预设。
-3. 「参数」页调阈值；「异常口径」按 **通道 → 信号 → 含义 → 阈值 ms** 设置：
-   先选通道，再从该通道已配置的信号中选信号，再从该信号已标注的含义中选阶段；
-   连续量信号没有离散阶段，含义/阈值输入框会自动禁用且不参与异常判定。阈值输入框常驻可见。
-4. 运行分析 → 预览两张表 → 导出 xlsx。运行页固定显示所有校验问题，xlsx 另附「校验问题」sheet；
-   大文件加载会显示逐文件进度。
-5. 「⑤ 可视化」自动读取当前分析结果中的「换挡事件」表：按序号画各阶段耗时散点图，
-   配色跟随主程序浅/深色主题；不同信号使用稳定且互不相同的颜色；
-   区间统计改为每个信号一张卡片（均值 / >上界 / <下界），不再挤成一行富文本；
-   可勾选时间列/换挡类型、拖动上下界线统计区间、竖线游标读数、滚轮缩放；
-   「时长/未归属/异常项」等非阶段耗时列不会出现在时间列里；
-   选中游标后状态栏显示游标事件，不再混入鼠标悬停坐标；事件较多时自动隐藏逐点档位标签；
-   上下界只用于可视化区间统计，异常判定仍以「参数」页阈值为准（悬停可看当前阈值说明）；
-   也可点「打开 xlsx…」直接查看已有统计文件。
+> 本 README 面向**项目维护者和后续 Agent**。修改 core 前必须先读 `docs/接口契约.md`。
 
-**输出恰好两张表**：
-- `分段统计`：严格以阶段信号为主体；其他信号在阶段后加列（离散：值+含义；连续：数值）。
-  当前档/目标档的「值」列直接写用户标注的档名（如 `1档`），不写原始信号码（如 120）。
-- `换挡事件`：一行一次换挡，阶段耗时列名由用户输入的含义动态生成，未发生的写 `/`。
-  起止时间取归属阶段的首尾（降扭起点 → 进档终点），「其他」阶段不进入事件，
-  因此事件时长与分段统计一致、`未归属(ms)` 为 0。
+---
 
-两表的「起始/结束」列均为**相对时间**：以每个文件的最早采样为 0（单文件从 0 开始）。
-预览表隐藏左侧行号，避免与「段号 / 序号」列重复。
-单采样信号按 `max(glitch_ms, min_phase_ms)` 给名义时长并记 `SINGLE_SAMPLE` 提示，
-不会被静默丢弃；CSV/ASCI 的字符串枚举会原样进入出现值目录，不会被当缺失清空。
+## 一、当前状态（2026-12-23）
 
-## 支持的数据形态
+- 源码已整理到本仓库；项目名统一为 **ShiftScope**（Python 包名/导入名保持 `shiftscope`）。
+- 回归：`71 passed`（已编译 C 扩展且本地数据齐全时）。未编译 C 扩展时 ASC 大文件对照测试会自动 skip。
+- 真实测试数据已归入 `tests/data/`，见 [tests/data/README.md](tests/data/README.md)。
+- Windows 打包：2026-12-21 曾构建过 `ShiftScope-Windows-x64.zip`（onedir，1121 个文件，
+  `ShiftScope.exe` 约 12.6MB，未入库）。该包早于 12-22/23 的性能与功能改动；
+  最新包可通过 GitHub Actions（见“打包与发布”）或 Windows 本机 `build_windows.bat` 重新构建。
+- 两个历史测试文件 `tests/test_engine.py`、`tests/test_ingest.py` 在本轮整理前已含 null 字节
+  损坏（工作区与 git 历史均不可恢复），已从测试收集中移出，本地副本留在 `.workbuddy/corrupt_tests/`。
+  其余测试覆盖 engine/ingest 的主要路径；若找到完好副本，建议重新加入。
+- 本轮已完成的性能优化见 [docs/性能优化报告.md](docs/性能优化报告.md)。
 
-| 来源 | 扩展名 | 值形态 | 备注 |
-|---|---|---|---|
-| CANoe | `.asc` / `.blf` | DBC 解码后的数值 | 需配 DBC |
-| INCA / ETAS MDF4 | `.mf4` / `.mdf` | 数值 / 字符串枚举 | asammdf |
-| INCA / ETAS MDF3 | `.dat` | **字符串枚举**（如 `GSEQce_e_DecreaseLoad`） | asammdf，值需逐值标注 |
-| ETAS ASCI / CSV | `.asc` / `.csv` | 数值 / 字符串枚举 | 按文件头识别，不看扩展名；时间回退自动排序去重 |
+---
 
-信号值统一抽象为 `float | str`（见 `core.values`）：数值与字符串枚举都能逐值标注语义，
-CSV/DBC 的数值信号与 MDF3 的枚举信号走同一条算法链。
-
-## 加载性能
-- MDF/MF4/MDF3 采用**两阶段惰性加载**：打开文件只读 header/catalog 与组级 master 时间范围，
-  不读取 759 个通道的采样；勾选信号或运行分析时才按需解析对应通道并回填出现值目录。
-- 真实 194MB `.dat` 实测：打开从约 15 秒降到 **0.4~0.7 秒**；单个信号首次加载约 **0.05 秒**；
-  端到端总耗时从约 17 秒降到约 2.3 秒（加载 0.4~0.6s + 分析 1.9s）。
-- CSV/ETAS ASCI 文本源使用 pandas C 引擎解析：10 万行、4 信号基准约 **0.77 秒**，
-  保留空值 ffill、字符串枚举、非数值时间行跳过、时间回退稳定排序去重语义。
-- 信号出现值表格更新时临时关闭重绘，全选/全不选时降低 `processEvents()` 频率，减少大目录 UI 卡顿。
-
-## 运行
+## 二、快速开始
 
 ```bash
+# 建议 Python 3.11 或 3.12
+python -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python run_app.py                                             # 图形界面
-python run_dat_e2e.py                                         # 无界面示例（40D 口径标注 dat）
+
+# 首次克隆：解压两个大测试数据（ASC 大文件、MDF3）
+python scripts/unpack_test_data.py
+
+# 可选：编译 BLF/ASC C 解析扩展（不编译会用纯 Python 回退，结果一致但更慢）
+python build_blf_ext.py
+
+# 启动图形界面
+python run_app.py
 ```
 
-## 开发
+无界面示例（40D MDF3 数据，需先解压）：
 
 ```bash
-pip install -r requirements.txt pytest
-QT_QPA_PLATFORM=offscreen python -m pytest -q    # 全部测试（Windows 下 set QT_QPA_PLATFORM=offscreen）
+python run_dat_e2e.py     # 产物写到根目录 40d_dat_result.xlsx
 ```
 
-分层与依赖规则见 `docs/架构设计.md`，层间交互唯一权威是 `docs/接口契约.md`。
-**改代码前先读接口契约**：core 是冻结层，任何层间数据结构变更必须先在契约中修订。
+---
 
-## 打包分发（Windows，无 Python 的机器）
+## 三、目录结构
 
-PyInstaller 不支持跨平台打包，必须在 **Windows** 机器上执行。已提供一键脚本：
+```text
+.
+├── src/shiftscope/          # 应用代码
+│   ├── core/                # 冻结契约：数据模型、EngineConfig、ValueDef、异常/Protocol
+│   ├── ingest/              # 数据接入：BLF/ASC/MDF/CSV/ASCI、去重、缓存、C 扩展
+│   ├── engine/              # 单一算法链：RLE 分段、语义标注、事件组装、统计表
+│   ├── report/              # 输出 xlsx（分段统计 / 换挡事件 / 校验问题）
+│   ├── viz/                 # 可视化面板（散点图、总时间统计）
+│   └── app/                 # PySide6 界面（五步向导、信号/值标注、通道配置）
+├── tests/
+│   ├── data/                # 真实测试数据（BLF/DBC/ASC/MDF）
+│   ├── _data.py             # 测试数据路径与 .gz 按需解压
+│   └── test_*.py
+├── docs/                    # 架构、接口契约、用户指南、打包指南、性能报告
+├── screenshots/             # 文档截图（loop_test 为运行输出，已被 gitignore）
+├── scripts/unpack_test_data.py
+├── .github/workflows/       # Windows 打包 CI
+├── run_app.py               # GUI 入口
+├── run_dat_e2e.py           # 40D 无界面示例
+├── simulate_user_test.py / simulate_loop_test.py   # 用户流程/加载环路模拟
+├── build_windows.bat        # Windows 一键打包脚本
+├── ShiftScope.spec / ShiftScope_onefile.spec       # PyInstaller（onedir / onefile）
+├── build_blf_ext.py         # 编译可选 C 扩展
+├── 40D.json / ly_35D.json   # 已保存的配置样例
+├── 用户测试_*_换挡统计.xlsx  # 真实数据期望结果（断言基准）
+├── 40d_dat_result.xlsx / shiftscope_result.xlsx    # 参考导出产物
+└── 功能清单与测试用例.md     # 功能清单 + 截图实证测试用例
+```
 
-1. 把整个项目文件夹拷到 Windows 机器（云桌面可）。
-2. 安装 Python 3.10~3.12 **64 位**，安装时勾选「Add Python to PATH」。
-3. 双击 `build_windows.bat`，脚本自动装依赖（阿里云镜像）并打包。
-4. 产物：`dist\ShiftScope\ShiftScope.exe`，**整个 `dist\ShiftScope` 文件夹**拷到目标机器即可运行。
-5. 想要单个 exe（启动稍慢）：命令行执行 `build_windows.bat onefile`，产物为 `dist\ShiftScope.exe`。
+`build/`、`dist/`、`*.so`、`*.pyd`、`screenshots/loop_test/`、`.workbuddy/`、
+`tests/data` 中的大文件原始件均不入库（原文件以 `.gz` 入库）。
 
-> 注意：不要在中文路径下打包（PyInstaller 对中文路径兼容性差），建议放 `D:\ShiftScope\`。
-> 详细配置、隐式导入说明与常见问题见 `docs/Windows打包指南.md`。
-> 若目标机器有 DLP 透明加密且 exe 不在白名单，读到的会是密文，软件会明确报
-> 「无法识别文件格式」而不是静默出错。
+---
 
-## 示例：无预设处理 MDF3 `.dat`（40D 数据）
+## 四、架构与数据流
 
-`tests/` 里的 `...MSCFGSEQ...dat` 是 MDF3 字符串枚举文件。不用任何预设，也能跑通：
+```text
+原始文件 (BLF / ASC / MDF / CSV / ASCI)
+  → 格式识别与帧解析（BLF/ASC 有可选 C 快速路径）
+  → (fid, data) 去重 → cantools 逐唯一帧解码 → 信号序列
+  → sort_and_dedupe（时间严格递增、同时刻保留最后值）
+  → SignalSeries / catalog（含每个信号的“出现值”）
+  → 可选磁盘缓存（.pkl，key 含文件签名 + DBC 签名 + 版本）
+  → 引擎：RLE 等值分段 → ValueDef 语义 → 阶段/档位批量取值
+          → 换挡事件组装 → 分段统计表 + 换挡事件表
+  → xlsx / 界面预览 / 可视化
+```
 
-**图形界面**：
-1. 步骤①「选择数据文件」选该 `.dat` → 「加载文件」（759 个信号，约 0.4~0.6 秒）。
-2. 搜索框输入 `*CurrentGear*` / `*GearShiftState*` 找到 40D 需要的信号：
-   - 当前档：`GSEQva_e_CurrentGear_[0]`（中桥）、`GSEQva_e_CurrentGear_[1]`（后桥）
-   - 目标档：`SWINve_e_Mtr1ScheduledGear`（中桥）、`SWINve_e_Mtr2ScheduledGear`（后桥）
-   - 状态：`GSEQve_e_GearShiftState`（中桥）、`GSEQve_e_GearShiftState_CV`（后桥）
-   > 同名带 `\XCP:1` 后缀的是副本，选不带后缀的即可。
-3. 勾选这 6 个信号 → 值目录里给档位值标「档位」并填档序号
-   （NeutralGear=0、FirstGear=1、SecondGear=2、ThirdGear=3、FourthGear=4），
-   状态值标「阶段」并填阶段名（SpeedSync=调速、DisengChgMind=摘档、EngageGear=进档…）。
-   注意同名信号改一个值即全信号统一。
-4. 「③ 通道」加两个通道：中桥(当前档[0]/目标档Mtr1/状态GearShiftState)、
-   后桥(当前档[1]/目标档Mtr2/状态GearShiftState_CV)。
-5. 步骤④「运行分析」→「导出 xlsx」。
+分层依赖规则（来自 `docs/架构设计.md`）：
 
-**命令行**（已跑通的样例脚本 `run_dat_e2e.py`）：
+- `core` 只依赖标准库 + numpy，是冻结层；层间数据结构变更必须先改 `docs/接口契约.md`。
+- `ingest` / `engine` / `report` 只依赖 `core`，彼此不 import。
+- `app` 只依赖 `core` 与三层公开入口（重依赖在函数内延迟 import）。
+- 所有阈值走 `EngineConfig`；代码内禁止硬编码业务常数或版本分支。
+- 输出恰好两张表：`分段统计`、`换挡事件`。
+
+---
+
+## 五、测试与真实数据
+
 ```bash
-python3 run_dat_e2e.py     # 手工构造 EngineConfig → 分析 → 40d_dat_result.xlsx
+pip install pytest
+QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
-实测：加载 0.4~0.6s、分析 1.9s、172 个换挡事件、两张表（分段统计 811 行 / 换挡事件 172 行）。
 
-> 值语义参考 `~/Desktop/40D/config.txt` 的 StateMap 与 `gear_map.csv`；
-> 该文件用的是数值码，本 `.dat` 是对应的枚举名，按上表翻译即可。
+当前基线：**71 passed**（本机已编译 C 扩展、测试数据已解压）。
+没有 C 扩展时 ASC 大文件逐帧对照测试会 skip，其余测试仍可运行。
+
+真实数据位置与压缩策略见 [tests/data/README.md](tests/data/README.md)。
+测试/脚本请统一通过 `tests/_data.py` 的 `DATA_ROOT` / `data_path()` 取路径，
+不要再写死 `/tmp/perfdata`、U 盘或桌面绝对路径。
+
+- `tests/test_new_features.py`：BLF 快速解析与 python-can 对照、C 扩展与 numpy 对照、
+  缓存失效、数值范围异常、事件首末值、连续量判定等。
+- `tests/test_core_contract.py`：值语义、RLE、事件模型、阈值等契约测试。
+- `tests/test_app_smoke.py`：PySide6 界面离屏冒烟与交互测试。
+- `tests/_data.py` + `scripts/unpack_test_data.py`：大文件按需解压。
+
+大文件为什么是 `.gz`：GitHub 单文件硬上限 100MB。ND02513 ASC 原始 166MB，
+MSCFGSEQ `.dat` 原始 62MB，均以 gzip 入库；解压后回到原文件名，原始件被 `.gitignore` 忽略。
+
+---
+
+## 六、打包与发布
+
+### Windows（主要分发目标）
+
+- **CI**：`.github/workflows/build-windows.yml`
+  - `workflow_dispatch` 手动触发、推 main 分支、推 `v*` tag 都会构建；
+  - 产物：`dist/ShiftScope.exe`（onefile，artifact `ShiftScope-windows-onefile`）
+    和 `dist/ShiftScope/`（onedir，artifact `ShiftScope-windows-onedir`）；
+  - 构建前会尝试编译 C 扩展（失败不阻塞，运行时会回退）。
+- **本地 Windows**：双击 `build_windows.bat`（默认 onedir；`build_windows.bat onefile` 单 exe）。
+  PyInstaller 不能跨平台打包，必须在 Windows 上执行。
+- 现有本机旧包：`~/Desktop/ShiftScope-Windows-x64.zip`（2026-12-21，未入库）。
+  如需要包含最新改动的包，请用 CI 或重新运行 `build_windows.bat`。
+
+### macOS/Linux
+
+从源码运行 `python run_app.py` 即可；PyInstaller spec 当前按 Windows 分发配置。
+
+---
+
+## 七、性能与已知瓶颈
+
+优化后的实测（同机 Python 3.13、numpy 2.5.5、cantools 46）：
+
+- 加载（冷磁盘缓存、预热进程）：BLF 842 信号 **2.36–2.54s**；ASC 大 159MB **2.56–2.62s**；
+  ASC 小 **0.075s**。
+- 引擎 `analyze`（ASC 大真实配置）：**0.313s**（改前同口径 9.43s）。
+- 关键实现：lexsort 去重 + 按 fid 分组向量化回填、RLE/批量取值向量化、`norm_value` 快路径、
+  resolver O(1) 索引、事件组装 O(n²) 修复。
+
+报告见 [docs/性能优化报告.md](docs/性能优化报告.md)。已知未做：
+
+- 全信号 eager 解码（用户只选 3~5 个信号但加载会解码 DBC 全部信号）；懒加载需改缓存/UI/多格式接入。
+- cantools 逐唯一帧 Python 解码仍约 0.5s。
+- 两个历史测试文件损坏（见“当前状态”）。
+
+---
+
+## 八、维护约定（给后续 Agent / 贡献者）
+
+1. **先读契约**：核心数据结构或引擎行为改动前看 `docs/接口契约.md` 与 `docs/架构设计.md`。
+2. **不加预设/版本分支**：所有语义由用户在配置中标注，代码只认 `EngineConfig`。
+3. **测试不写死外部路径**：用 `tests/_data.py`；大数据放 `tests/data/`，>50MB 原始件用 `.gz`。
+4. **不要提交**：`build/`、`dist/`、`.so/.pyd`、`.workbuddy/`、`screenshots/loop_test/`、
+   除参考产物外的 `*.xlsx`、`tests/data` 下被 ignore 的大文件原始件。
+5. **改 UI 后**：跑 `QT_QPA_PLATFORM=offscreen python -m pytest -q`，并注意 `simulate_user_test.py` /
+   `simulate_loop_test.py` 依赖离屏 Qt。
+6. **改加载/引擎后**：用真实 ASC 大文件跑一遍事件/分段指纹，确认输出未变；
+   性能报告里记录了基线指纹 `5b2f15b4…a06a3`（9 事件 / 64,475 段 / 10,842 issues）。
+7. **不要自动套用配置**：配置只有用户主动导入时才恢复；不要内置 40D/35D 预设。
+8. **命名**：仓库/产品名为 ShiftScope；Python 包导入名是 `shiftscope`，不要改。
+9. **提交/推送**：默认分支 `main`；推送后 GitHub Actions 自动构建 Windows 包。
+   旧的私有构建仓库 `Xwj-art/ShiftScope-windows-build` 可作为历史参考，日常维护在 `ShiftScope`。
+10. **数据隐私/体积**：不要在未确认的情况下提交更大的原始数据或用户私密数据；优先 `.gz`。
+
+---
+
+## 九、文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [docs/接口契约.md](docs/接口契约.md) | 层间数据契约（唯一权威，改 core 前必读） |
+| [docs/架构设计.md](docs/架构设计.md) | 分层、数据流、单一算法链设计 |
+| [docs/用户指南.md](docs/用户指南.md) | 用户操作步骤、支持格式、输出口径 |
+| [docs/Windows打包指南.md](docs/Windows打包指南.md) | Windows PyInstaller 打包细节与排障 |
+| [docs/性能优化报告.md](docs/性能优化报告.md) | 瓶颈盘点、优化方案、实测数据与正确性验证 |
+| [tests/data/README.md](tests/data/README.md) | 真实测试数据清单与使用方式 |
+| [功能清单与测试用例.md](功能清单与测试用例.md) | 功能清单 + 真实截图实证测试用例 |

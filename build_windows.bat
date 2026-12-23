@@ -24,7 +24,7 @@ REM ---- 1. Check Python ----
 where python >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] Python not found in PATH.
-    echo Please install Python 3.10-3.12 (64-bit) from https://www.python.org/downloads/
+    echo Please install Python 3.11-3.12 (64-bit) from https://www.python.org/downloads/
     echo Remember to check "Add Python to PATH" during installation.
     goto :fail
 )
@@ -43,7 +43,7 @@ echo [INFO] Build mode: %MODE%  (spec: %SPEC%)
 echo.
 
 REM ---- 3. Install / upgrade dependencies ----
-echo [STEP 1/3] Installing dependencies...
+echo [STEP 1/4] Installing dependencies...
 echo   Using Aliyun mirror (fast in China). If you are outside China,
 echo   edit the -i URL below to https://pypi.org/simple
 echo.
@@ -57,8 +57,20 @@ echo.
 echo [OK] Dependencies installed.
 echo.
 
+REM ---- 3.5 Build optional BLF C extension (4x faster BLF parsing) ----
+echo [STEP 2/4] Building optional BLF C extension...
+python build_blf_ext.py
+if errorlevel 1 (
+    echo [WARN] C extension build failed - BLF will use the pure-Python fallback.
+    echo         To enable it, install Visual Studio Build Tools with
+    echo         "Desktop development with C++" and run this script again.
+) else (
+    echo [OK] BLF C extension built.
+)
+echo.
+
 REM ---- 4. Clean old build ----
-echo [STEP 2/3] Cleaning old build...
+echo [STEP 3/4] Cleaning old build...
 if exist build rmdir /s /q build
 if "%MODE%"=="onedir" (
     if exist dist\ShiftScope rmdir /s /q dist\ShiftScope
@@ -69,7 +81,7 @@ echo [OK] Clean done.
 echo.
 
 REM ---- 5. Build ----
-echo [STEP 3/3] Building with PyInstaller (this may take several minutes)...
+echo [STEP 4/4] Building with PyInstaller (this may take several minutes)...
 echo.
 python -m PyInstaller --clean --noconfirm %SPEC%
 if errorlevel 1 goto :fail
@@ -101,7 +113,7 @@ exit /b 0
 echo.
 echo [BUILD FAILED] See the error messages above.
 echo Common fixes:
-echo   - Use Python 3.10-3.12 64-bit (3.13 may lack some wheels)
+echo   - Use Python 3.11-3.12 64-bit (3.13 may lack some wheels)
 echo   - Run this .bat as Administrator if pip install is blocked
 echo   - Check your network / mirror URL
 echo.

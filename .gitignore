@@ -1,20 +1,37 @@
-# 大测试数据（超过 GitHub 100MB 限制，打包也不需要）
-tests/*.dat
-tests/*.asc
-
-# 输出产物
-*.xlsx
-screenshots/
-build/
-dist/
-*.egg-info/
-
-# Python 缓存
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
-
-# 本地环境
+*.egg-info/
 .venv/
 venv/
+
+# OS / editor / local tools
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.miora
+.workbuddy/
+
+# Build outputs
+build/
+dist/
+*.so
+*.pyd
+
+# Generated results. The reference outputs at repo root are tracked explicitly.
+*.xlsx
+!40d_dat_result.xlsx
+!shiftscope_result.xlsx
+!用户测试_*.xlsx
+
+# Generated screenshots from simulation runs (documented screenshots are tracked)
+screenshots/loop_test/
+
+# Large raw test data: the >50MB originals are kept out of git and stored as
+# .gz next to them (see tests/data/README.md and scripts/unpack_test_data.py).
+# ND02513 ASC = 166MB, MSCFGSEQ MDF3 = 62MB; both exceed comfortable repo size.
+tests/data/asc/ND02513_*.asc
+tests/data/mdf/*.dat
+tests/data/**/*.part

@@ -3,6 +3,8 @@ name: Build Windows exe
 on:
   workflow_dispatch:          # 手动触发
   push:
+    branches:
+      - main                  # 推 main 自动构建最新包
     tags:
       - 'v*'                  # 打 tag 也会触发
 
@@ -23,6 +25,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build optional C extensions (BLF/ASC fast path)
+        continue-on-error: true
+        run: python build_blf_ext.py
 
       - name: Build with PyInstaller (onefile, single exe)
         run: |

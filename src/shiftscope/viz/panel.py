@@ -13,6 +13,7 @@ from pathlib import Path
 import pandas as pd
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -26,12 +27,13 @@ from PySide6.QtWidgets import (
 
 from shiftscope.core import AnalysisResult, StatTable
 
-from .controls import HLineStatsBar, MultiSelectCombo
+from .controls import HLineStatsBar, MultiSelectCombo, TotalTimeStats
 from .data import (
     ShiftWorkbook,
     interval_stats,
     parse_sheet,
     plottable_events,
+    total_time_by_type,
     visible_events,
 )
 from .plot import ScatterPlot
@@ -65,30 +67,43 @@ class VizPanel(QWidget):
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(8)
 
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        # 第一行：数据源与操作。状态标签占据剩余空间并右对齐，避免与其他控件挤在一起。
+        top = QHBoxLayout()
+        top.setSpacing(10)
         self.btn_current = QPushButton("使用当前分析结果", bar)
         self.btn_current.clicked.connect(self._on_current)
         self.btn_xlsx = QPushButton("打开 xlsx…", bar)
         self.btn_xlsx.clicked.connect(self._on_open_xlsx)
         self.source_label = QLabel("数据源：当前分析结果", bar)
-        self.col_combo = MultiSelectCombo("时间列", bar)
-        self.shift_combo = MultiSelectCombo("换挡类型", bar)
         self.reset_btn = QPushButton("重置缩放", bar)
         self.status = QLabel("悬停查看数值", bar)
         self.status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.btn_current)
-        row.addWidget(self.btn_xlsx)
-        row.addWidget(self.source_label)
-        row.addWidget(self.col_combo)
-        row.addWidget(self.shift_combo)
-        row.addWidget(self.reset_btn)
-        row.addWidget(self.status)
-        lay.addLayout(row)
+        top.addWidget(self.btn_current)
+        top.addWidget(self.btn_xlsx)
+        top.addWidget(self.source_label)
+        top.addStretch(1)
+        top.addWidget(self.reset_btn)
+        top.addWidget(self.status, 1)
+        lay.addLayout(top)
+
+        # 第二行：筛选控件与总时间选项。控件之间留出间距，下拉框不再挤在状态文字旁。
+        filt = QHBoxLayout()
+        filt.setSpacing(10)
+        self.col_combo = MultiSelectCombo("时间列", bar)
+        self.shift_combo = MultiSelectCombo("换挡类型", bar)
+        self.total_chk = QCheckBox("总时间", bar)
+        self.total_chk.setToolTip("按换挡类型汇总整次换挡的「时长(ms)」")
+        filt.addWidget(self.col_combo)
+        filt.addWidget(self.shift_combo)
+        filt.addWidget(self.total_chk)
+        filt.addStretch(1)
+        lay.addLayout(filt)
 
         self.stats = HLineStatsBar(bar)
         lay.addWidget(self.stats)
+        self.total_stats = TotalTimeStats(bar)
+        lay.addWidget(self.total_stats)
         self._threshold_note = QLabel(self._threshold_note_text, bar)
         self._threshold_note.setToolTip(self._threshold_note_text)
         self.stats.setToolTip(self._threshold_note_text)
@@ -103,6 +118,7 @@ class VizPanel(QWidget):
         self.plot.hLinesChanged.connect(self._update_stats)
         self.col_combo.changed.connect(self._apply)
         self.shift_combo.changed.connect(self._apply)
+        self.total_chk.toggled.connect(self._on_total_toggled)
         root.addWidget(self.plot, 1)
         self._hint_label = QLabel(
             "点击并左右拖动竖线读数 · 拖动横线划分区间 · 滚轮以鼠标为中心缩放",
@@ -126,9 +142,11 @@ class VizPanel(QWidget):
         self.status.setStyleSheet(muted)
         self._threshold_note.setStyleSheet(muted + "font-size:11px;")
         self._hint_label.setStyleSheet(muted + "font-size:11px;")
+        self.total_chk.setStyleSheet(f"color:{c['text']};")
         self.plot.update()
         if getattr(self, "_sheet_data", None) is not None:
             self._update_stats()
+            self._update_total_stats()
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
@@ -226,14 +244,40 @@ class VizPanel(QWidget):
         cols = [c for c in sd.columns if c.key in self.col_combo.checked_values()]
         types = [t for t in sd.shift_types if t.value in self.shift_combo.checked_values()]
         rows = plottable_events(visible_events(sd.events, types), cols)
-        if not cols and sd.columns:
+        # 总时间统计独立于散点图时间列：勾选「总时间」时只统计「时长(ms)」列，
+        # 不要求勾选任何绘图时间列，因此不显示误导性的「未选择时间列」。
+        total_only = self.total_chk.isChecked()
+        if not cols and sd.columns and not total_only:
             self.plot.empty_text = "未选择时间列 · 请在「时间列」下拉框中勾选"
         elif not types and sd.shift_types:
             self.plot.empty_text = "未选择换挡类型 · 请在「换挡类型」下拉框中勾选"
+        elif total_only and not cols:
+            self.plot.empty_text = "总时间统计见上方卡片 · 勾选「时间列」可看散点图"
         else:
             self.plot.empty_text = "没有可显示的数据"
         self.plot.update_data(rows, cols, types, self._gear_colors)
         self._update_stats()
+        self._update_total_stats()
+
+    def _on_total_toggled(self) -> None:
+        """切换总时间：同步统计卡片与画布提示（总时间不依赖绘图时间列）。"""
+        self._apply()
+        self._update_total_stats()
+
+    def _update_total_stats(self) -> None:
+        """按当前勾选的换挡类型汇总整次换挡的「时长(ms)」。"""
+        if (self._sheet_data is None or not self.total_chk.isChecked()
+                or not self._sheet_data.shift_types):
+            self.total_stats.clear_stats()
+            return
+        sd = self._sheet_data
+        types = [t for t in sd.shift_types if t.value in self.shift_combo.checked_values()]
+        totals = total_time_by_type(sd.events, types)
+        grand = sum(it.total_ms for it in totals if it.total_ms is not None)
+        grand = grand if any(it.total_ms is not None for it in totals) else None
+        grand_count = sum(it.count for it in totals)
+        has_total = any(e.total_ms is not None for e in sd.events)
+        self.total_stats.update_stats(totals, grand, grand_count, has_total)
 
     def _update_stats(self) -> None:
         if self._sheet_data is None or not self.plot.columns:
@@ -253,3 +297,4 @@ class VizPanel(QWidget):
         self.plot.update_data([], [], [], {})
         self.plot.empty_text = tip
         self.stats.clear_stats()
+        self.total_stats.clear_stats()

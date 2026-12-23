@@ -25,6 +25,9 @@ hiddenimports += collect_submodules("asammdf")
 hiddenimports += ["asammdf", "asammdf.blocks", "asammdf.mdf"]
 hiddenimports += ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets"]
 hiddenimports += ["pandas", "numpy", "openpyxl", "openpyxl.styles", "openpyxl.utils"]
+# 可选 BLF C 扩展：若本机已编译 .pyd，PyInstaller 会作为二进制收集；
+# 未编译时该 hiddenimport 会被安全忽略，运行时回退 numpy 实现。
+hiddenimports += ["shiftscope.ingest._blf_fast_c", "shiftscope.ingest._asc_fast_c"]
 
 excludes = [
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",

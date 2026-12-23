@@ -121,6 +121,7 @@ class Event:
     dup: str
     axle: str
     values: dict[str, float | None] = field(default_factory=dict)
+    total_ms: float | None = None  # 「时长(ms)」列：整次换挡总时长，独立于阶段列参与总时间统计
 
 
 @dataclass
@@ -167,6 +168,8 @@ def parse_sheet(name: str, df: pd.DataFrame, prev_checked: dict[str, bool] | Non
     k_gear = find_key(keys, ["档位切换"])
     k_dup = find_key(keys, ["是否重复"])
     k_axle = find_key(keys, ["桥", "桥别"])
+    # 换挡总时间：取「时长(ms)」列；它不进入绘图时间列，仅供总时间统计使用
+    k_total = find_key(keys, ["时长"])
 
     # 自动枚举数值列作为可选时间列（扫描前 60 行）
     found, sample_n = [], min(60, len(df))
@@ -201,6 +204,7 @@ def parse_sheet(name: str, df: pd.DataFrame, prev_checked: dict[str, bool] | Non
             dup=strv(row[k_dup]) if k_dup else "",
             axle=strv(row[k_axle]) if k_axle else "",
             values={c.key: num(row[c.key]) for c in columns},
+            total_ms=num(row[k_total]) if k_total else None,
         ))
 
     counts: dict[str, int] = {}
@@ -285,4 +289,40 @@ def interval_stats(
                 total += v
                 cnt += 1
         out.append(ColStat(c.label, c.color, total / cnt if cnt else None, above, below))
+    return out
+
+
+@dataclass
+class TypeTotal:
+    """某换挡类型的换挡总时间汇总。"""
+
+    value: str
+    label: str
+    color: str
+    count: int          # 有有效时长的事件数
+    total_ms: float | None  # 该类型所有事件「时长」之和
+    avg_ms: float | None    # 平均换挡时长
+
+
+def total_time_by_type(events: list[Event], types: list[ShiftType]) -> list[TypeTotal]:
+    """按换挡类型汇总整次换挡的「时长(ms)」。
+
+    统计口径：每个事件取「时长(ms)」整段时长，不做上/下界过滤；
+    仅汇总当前勾选的类型，缺少时长列/无有效值的事件不计入计数。
+    """
+    out: list[TypeTotal] = []
+    for t in types:
+        vals = [
+            e.total_ms for e in events
+            if e.gear == t.value and e.total_ms is not None
+        ]
+        total = sum(vals) if vals else None
+        out.append(TypeTotal(
+            value=t.value,
+            label=t.label,
+            color=t.color,
+            count=len(vals),
+            total_ms=total,
+            avg_ms=(total / len(vals)) if (total is not None and vals) else None,
+        ))
     return out

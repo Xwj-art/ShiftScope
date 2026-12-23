@@ -7,14 +7,16 @@
   3 空档(0) | 4 1档(1) | 5 2档(2) | 6 3档(3) | 7 4档(4)；0 未定义 / 1 P档 / 2 R档 = -1
 """
 import sys, time
-sys.path.insert(0, 'src')
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'src'))
 from shiftscope.core import ChannelConfig, EngineConfig, ValueDef
 from shiftscope.core import KIND_GEAR, KIND_PHASE, KIND_IGNORE
 from shiftscope.ingest import open_any
 from shiftscope.engine import DefaultEngine
 from shiftscope.report import XlsxExporter
 
-DAT = 'tests/261116更新MSCFGSEQ新软件动态换挡-进挡阈值50-70_速差补偿值28-44-128-203_二轴滤波频率80_稍颠簸路段动态升降档1升2 2降1打齿声不明显.dat'
+DAT = str(ROOT / 'tests/data/mdf/261116更新MSCFGSEQ新软件动态换挡-进挡阈值50-70_速差补偿值28-44-128-203_二轴滤波频率80_稍颠簸路段动态升降档1升2 2降1打齿声不明显.dat')
 CUR0, CUR1 = 'GSEQva_e_CurrentGear_[0]', 'GSEQva_e_CurrentGear_[1]'
 TGT0, TGT1 = 'SWINve_e_Mtr1ScheduledGear', 'SWINve_e_Mtr2ScheduledGear'
 ST0, ST1 = 'GSEQve_e_GearShiftState', 'GSEQve_e_GearShiftState_CV'
@@ -96,7 +98,7 @@ err = sum(1 for i in result.issues if i.level == 'ERROR')
 warn = sum(1 for i in result.issues if i.level == 'WARN')
 print(f'   校验 {err} 错 / {warn} 警')
 
-out = '/tmp/40d_dat_result.xlsx'
+out = str(ROOT / '40d_dat_result.xlsx')
 XlsxExporter().export(result, out)
 print(f'④ 导出 {out}')
 for tbl in result.stat_tables:

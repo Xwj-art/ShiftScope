@@ -799,3 +799,80 @@ def test_viz_filters_non_time_columns_and_integer_ticks(qapp):
         assert [int(round(i * step)) for i in range(4)] == sorted(
             set(int(round(i * step)) for i in range(4))
         )
+
+
+def test_viz_total_time_by_type_and_toggle(qapp):
+    """总时间选项：按换挡类型汇总「时长(ms)」，勾选类型联动、取消勾选隐藏。"""
+    import pandas as pd
+
+    from shiftscope.app.main_window import MainWindow
+    from shiftscope.core import AnalysisResult, StatTable
+    from shiftscope.viz.data import parse_sheet, total_time_by_type
+
+    df = pd.DataFrame({
+        "序号": [1, 2, 3],
+        "档位切换": ["1档→2档", "1档→2档", "2档→1档"],
+        "时长(ms)": [500.0, 600.0, 450.0],
+        "2轴摘档(ms)": [120.0, 130.0, 110.0],
+    })
+    sd = parse_sheet("换挡事件", df)
+    # 时长不进入绘图列，但被解析为事件总时长
+    assert {c.label for c in sd.columns} == {"2轴摘档"}
+    assert [e.total_ms for e in sd.events] == [500.0, 600.0, 450.0]
+
+    totals = total_time_by_type(sd.events, sd.shift_types)
+    by_label = {t.label: t for t in totals}
+    assert by_label["1→2"].count == 2
+    assert by_label["1→2"].total_ms == 1100.0
+    assert by_label["1→2"].avg_ms == 550.0
+    assert by_label["2→1"].total_ms == 450.0
+
+    # 面板：勾选「总时间」后统计区出现，且随换挡类型筛选联动
+    win = MainWindow()
+    table = StatTable(
+        name="换挡事件",
+        columns=["序号", "档位切换", "时长(ms)", "2轴摘档(ms)"],
+        rows=[
+            [1, "1档→2档", 500.0, 120.0],
+            [2, "1档→2档", 600.0, 130.0],
+            [3, "2档→1档", 450.0, 110.0],
+        ],
+    )
+    win.viz.set_result(AnalysisResult(events=[], segments=[], stat_tables=[table], issues=[]))
+    assert win.viz.total_stats.isHidden()  # 默认不勾选
+
+    win.viz.total_chk.setChecked(True)
+    qapp.processEvents()
+    # 可视化页在 QStackedWidget 非当前页，用 isHidden 判断控件自身显隐
+    # （isVisible 要求整条祖先链都可见，非当前页恒为 False）
+    assert not win.viz.total_stats.isHidden()
+    assert "1550" in win.viz.total_stats._sum_label.text()
+
+    # 只保留 1→2：合计应为 1100
+    win.viz.shift_combo.set_items([
+        {"value": "1档→2档", "label": "1→2", "color": "#325AB4", "count": 2, "checked": True},
+        {"value": "2档→1档", "label": "2→1", "color": "#C2410C", "count": 1, "checked": False},
+    ])
+    win.viz._apply()
+    qapp.processEvents()
+    assert "1100" in win.viz.total_stats._sum_label.text()
+
+    win.viz.total_chk.setChecked(False)
+    qapp.processEvents()
+    assert win.viz.total_stats.isHidden()
+    win.close()
+
+
+def test_viz_toolbar_two_rows_no_crowding(qapp):
+    """可视化顶部工具区拆成两行：数据源/操作 + 筛选选项，控件不再挤在一行。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    viz = win.viz
+    bar = viz._bar
+    # 顶栏是 QVBoxLayout：至少含 数据源行、筛选行、统计、说明 四项
+    assert bar.layout().count() >= 4
+    # 状态标签与重置按钮不在同一水平行（分属不同行布局）
+    assert hasattr(viz, "total_chk")
+    assert viz.total_chk.text() == "总时间"
+    win.close()

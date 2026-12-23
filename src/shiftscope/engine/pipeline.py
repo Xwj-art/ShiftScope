@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from shiftscope.core import (
     AnalysisResult,
     ChannelConfig,
@@ -126,11 +128,18 @@ class DefaultEngine:
             # 其他信号（当前档/目标档/other_signals）在每段 t0 时刻的值（分段统计附加列）
             other_names = [ch.current_gear_signal, ch.target_gear_signal, *ch.other_signals]
             other_names = [n for n in dict.fromkeys(other_names) if n]
-            for seg in segs:
+            # 批量取值：每信号一次 searchsorted，替代 段数×信号数 次 value_at
+            if segs:
+                from .segmenter import _batch_values_at
+
+                t0s = [seg.t0 for seg in segs]
                 for oname in other_names:
                     s = series.get(oname)
-                    if s is not None:
-                        seg.extra[oname] = s.value_at(seg.t0)
+                    if s is None or len(s) == 0:
+                        continue
+                    vals = _batch_values_at(s, t0s)
+                    for seg, v in zip(segs, vals):
+                        seg.extra[oname] = v
             events = assemble_events(rec.file, ch, config, resolver, issues, segs,
                                      series, file_start, file_end)
             finalize_events(events, segs, config, issues, file_start, file_end)
@@ -151,6 +160,19 @@ class DefaultEngine:
                 events = split_events_by_phase_gaps(events, config, resolver, series)
                 _assign_phases(events, segs, config, file_start, file_end)
                 _decorate_events(events, segs, config, [], file_start, file_end)
+            # 数值范围异常（阶段时长异常已在 _decorate_events 中写入）
+            # + 事件窗口内其他信号首值/末值（供换挡事件表附加列）
+            endpoint_names = [n for n in dict.fromkeys(ch.other_signals) if n]
+            for ev in events:
+                _check_value_ranges([ev], ch, series)
+                for name in endpoint_names:
+                    s = series.get(name)
+                    if s is None or len(s) == 0:
+                        continue
+                    try:
+                        ev.signal_endpoints[name] = (s.value_at(ev.t0), s.value_at(ev.t1))
+                    except Exception:
+                        continue
             notify("事件", (i + 0.8) / n_units)
             for ev in events:
                 ev.index = len([e for e in all_events if e.channel == ch.name]) + 1
@@ -182,7 +204,7 @@ class DefaultEngine:
         origins = _file_time_origins(bundle)
         tables = [
             build_segment_table(all_segments, config, metas, origins),
-            build_event_table(all_events, config, origins),
+            build_event_table(all_events, config, origins, metas),
         ]
         notify("统计", 1.0)
         return AnalysisResult(
@@ -192,6 +214,45 @@ class DefaultEngine:
             issues=issues,
             config_echo=config.to_dict(),
         )
+
+
+def _check_value_ranges(
+    events: list[ShiftEvent],
+    ch: ChannelConfig,
+    series: dict[str, object],
+) -> None:
+    """数值范围异常：事件窗口内任意采样点越界即写入异常项。
+
+    单位随信号本身（不要求 ms）。每个信号每个越界方向只记一条，附首个越界值。
+    """
+    if not ch.abnormal_value_ranges or not events:
+        return
+    for sig, (lo, hi) in ch.abnormal_value_ranges.items():
+        s = series.get(sig)
+        if s is None or len(s) == 0 or (lo is None and hi is None):
+            continue
+        t = np.asarray(s.t, dtype=np.float64)
+        v = np.asarray(s.v)
+        for ev in events:
+            # 事件窗口内的采样点（含左边界，右边界开区间）
+            lo_idx = int(np.searchsorted(t, ev.t0, side="left"))
+            hi_idx = int(np.searchsorted(t, ev.t1, side="left"))
+            vals = v[lo_idx:hi_idx]
+            if vals.size == 0:
+                single = s.value_at(ev.t0)
+                vals = np.array([single])
+            try:
+                nums = vals.astype(np.float64)
+            except (TypeError, ValueError):
+                continue
+            if lo is not None:
+                below = nums[nums < lo]
+                if below.size:
+                    ev.abnormal.append(f"{sig} {below[0]:g} < min {lo:g}")
+            if hi is not None:
+                above = nums[nums > hi]
+                if above.size:
+                    ev.abnormal.append(f"{sig} {above[0]:g} > max {hi:g}")
 
 
 def _missing_signals(rec: Recording, ch: ChannelConfig) -> list[str]:

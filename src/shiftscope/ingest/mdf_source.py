@@ -155,7 +155,7 @@ def open_mdf(path: str) -> DataBundle:
                 sample_count=len(series),
                 t_min=float(series.t[0]) if len(series) else 0.0,
                 t_max=float(series.t[-1]) if len(series) else 0.0,
-                **meta_kwargs(series.v),
+                **meta_kwargs(series.v, name=display_name, unit=base.unit),
             )
             recording_ref[0].update_meta(loaded)
         return series

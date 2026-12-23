@@ -1,0 +1,13 @@
+# Binary data (avoid diff/merge attempts and line-ending conversion)
+*.gz binary
+*.BLF binary
+*.blf binary
+*.dat binary
+*.asc binary
+*.xlsx binary
+*.png binary
+*.so binary
+*.pyd binary
+
+# Windows batch files should keep CRLF
+*.bat text eol=crlf

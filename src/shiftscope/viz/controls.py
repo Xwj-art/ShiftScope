@@ -233,3 +233,94 @@ class HLineStatsBar(QWidget):
         for col in range(cols):
             self._grid.setColumnStretch(col, 1)
         self.show()
+
+
+class TotalTimeStats(QWidget):
+    """换挡总时间卡片：按换挡类型汇总「时长(ms)」，每个类型一张卡。
+
+    卡片显示类型名、事件数、总时间、平均时长；顶部给出合计。
+    与 HLineStatsBar 分开，避免把「整段时长」和「阶段耗时」混在一处统计。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(4)
+        self._sum_label = QLabel(self)
+        self._sum_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._root.addWidget(self._sum_label)
+        self._cards = QWidget(self)
+        self._grid = QGridLayout(self._cards)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(8)
+        self._grid.setVerticalSpacing(6)
+        self._root.addWidget(self._cards)
+        self.clear_stats()
+
+    def _clear_grid(self) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def clear_stats(self):
+        self._clear_grid()
+        self._sum_label.clear()
+        self.hide()
+
+    def update_stats(self, items, grand_total: float | None, grand_count: int,
+                     has_total_column: bool):
+        if not items:
+            self.clear_stats()
+            return
+        c = colors()
+        self._clear_grid()
+        if has_total_column:
+            self._sum_label.setText(
+                f"换挡总时间合计 {fmt_ms(grand_total)} ms　·　共 {grand_count} 次换挡"
+            )
+            self._sum_label.setStyleSheet(f"color:{c['text']};font-size:11px;font-weight:600;")
+        else:
+            self._sum_label.setText(
+                "换挡总时间：当前表无「时长(ms)」列，无法统计整段总时长"
+            )
+            self._sum_label.setStyleSheet(f"color:{c['muted']};font-size:11px;")
+
+        cols = min(4, max(1, len(items)))
+        for i, it in enumerate(items):
+            card = QFrame(self._cards)
+            card.setObjectName("totalTimeCard")
+            card.setStyleSheet(
+                f"QFrame#totalTimeCard{{background:{c['card_bg']};"
+                f"border:1px solid {c['border']};border-radius:6px;}}"
+                "QLabel{background:transparent;}"
+            )
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(9, 6, 9, 6)
+            lay.setSpacing(3)
+            top = QHBoxLayout()
+            top.setSpacing(6)
+            dot = QLabel(card)
+            dot.setFixedSize(9, 9)
+            dot.setStyleSheet(f"background:{it.color};border-radius:4px;")
+            label = QLabel(it.label, card)
+            label.setStyleSheet(f"color:{c['text']};font-weight:600;")
+            top.addWidget(dot)
+            top.addWidget(label, 1)
+            count = QLabel(f"{it.count} 次", card)
+            count.setStyleSheet(f"color:{c['muted']};font-size:11px;")
+            count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            top.addWidget(count)
+            lay.addLayout(top)
+            total = QLabel(
+                f"总时间 {fmt_ms(it.total_ms)} ms　平均 {fmt_ms(it.avg_ms)} ms",
+                card,
+            )
+            total.setStyleSheet(f"color:{c['muted']};font-size:11px;")
+            lay.addWidget(total)
+            self._grid.addWidget(card, i // cols, i % cols)
+        for col in range(cols):
+            self._grid.setColumnStretch(col, 1)
+        self.show()

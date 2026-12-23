@@ -158,9 +158,20 @@ def build_event_table(
     events: list[ShiftEvent],
     cfg: EngineConfig,
     time_origins: dict[str, float] | None = None,
+    metas: dict[str, SignalMeta] | None = None,
 ) -> StatTable:
     time_origins = time_origins or {}
+    metas = metas or {}
     cols = event_columns(cfg)
+    # 每个「其他信号」在异常项之前加两列：起始值 / 结束值
+    endpoint_signals = _other_signals(cfg, metas)
+    endpoint_signals = [(sig, disp) for sig, disp, _c, _g in endpoint_signals
+                        if any(sig in ev.signal_endpoints for ev in events)]
+    insert_at = len(cols) - 1  # 异常项列之前
+    endpoint_cols: list[str] = []
+    for _sig, disp in endpoint_signals:
+        endpoint_cols += [f"{disp}起始值", f"{disp}结束值"]
+    cols = cols[:insert_at] + endpoint_cols + cols[insert_at:]
     rows: list[list] = []
     for ev in events:
         origin = time_origins.get(ev.file, 0.0)
@@ -174,6 +185,14 @@ def build_event_table(
         for label, axis in cfg.phase_columns():
             row.append(ev.phase_total_ms(label, axis))
         assigned = min(ev.assigned_ms(), ev.total_ms)
-        row += [round(max(0.0, ev.total_ms - assigned), 3), "; ".join(ev.abnormal) or ""]
+        row.append(round(max(0.0, ev.total_ms - assigned), 3))
+        # 其他信号起始/结束值（与列顺序一致）
+        for sig, _disp in endpoint_signals:
+            ep = ev.signal_endpoints.get(sig)
+            if ep is None:
+                row += ["/", "/"]
+            else:
+                row += [_fmt_num(ep[0]), _fmt_num(ep[1])]
+        row.append("; ".join(ev.abnormal) or "")
         rows.append(row)
     return StatTable(name="换挡事件", columns=cols, rows=rows, note=TIME_NOTE)

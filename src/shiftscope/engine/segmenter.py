@@ -49,16 +49,76 @@ def rle_segments(
     gap_threshold_s: float,
     single_sample_ms: float = 1.0,
 ) -> list[RawSegment]:
-    """对信号做等值分段。空信号返回空列表；单采样信号给一个名义时长。"""
+    """对信号做等值分段。空信号返回空列表；单采样信号给一个名义时长。
+
+    数值信号（有限值）走向量化快路径：norm_value(float) 即 round(f, 6)，
+    用 round 后的 diff 一次找出全部跳变点，避免逐样本 Python 循环
+    （真实日志 887k 采样 × 逐样本 norm_value 是引擎最大热点）。
+    含 NaN/Inf 或字符串枚举的信号回退逐样本路径（语义与快路径一致）。
+    """
     n = len(series)
     if n == 0:
         return []
     t = series.t
-    # 逐样本归一成 Value；用 value_key 判定跳变（兼容数值与字符串枚举）
+    v = series.v
+
+    is_numeric = np.issubdtype(v.dtype, np.number) and not np.issubdtype(
+        v.dtype, np.bool_
+    )
+    if is_numeric:
+        vf = np.asarray(v, dtype=np.float64)
+        if bool(np.isfinite(vf).all()):
+            nv = np.round(vf, 6)
+            starts = np.concatenate(([0], np.nonzero(nv[1:] != nv[:-1])[0] + 1))
+            seg_vals = nv[starts]  # 每段首值（归一值）
+            return _build_segments(series, t, starts, seg_vals, gap_threshold_s,
+                                   single_sample_ms, n)
+    # 回退：字符串枚举 / 含非有限值 → 逐样本归一
+    return _build_segments_slow(series, t, gap_threshold_s, single_sample_ms, n)
+
+
+def _build_segments(series, t, starts, seg_vals, gap_threshold_s, single_sample_ms, n):
+    """由段首索引与段值构造 RawSegment 列表（向量化路径共用）。
+
+    时间缺口判定一次性算好（前缀和），避免每段都调用 np.diff/np.any
+    （6.4 万段 × 两次 numpy 小数组调用曾是主要开销）。
+    """
+    last_interval = (
+        float(t[-1] - t[-2]) if n >= 2 else max(0.0, float(single_sample_ms)) / 1000.0
+    )
+    ends = np.append(starts[1:], n)
+    # gap_prefix[k] = t[1..k] 之间超过阈值的间隔数；段 [s, e) 的缺口数即差
+    gap_prefix = np.zeros(n, dtype=np.int64)
+    if n >= 2:
+        np.cumsum(np.diff(t) > gap_threshold_s, out=gap_prefix[1:])
+    last_prefix = int(gap_prefix[-1])
+    last_t = float(t[-1])
+    tt = t
+    out: list[RawSegment] = []
+    append = out.append
+    for s, e, v in zip(starts.tolist(), ends.tolist(), seg_vals.tolist()):
+        if e < n:
+            t1 = float(tt[e])
+            prefix_at_e = int(gap_prefix[e])
+        else:
+            t1 = last_t + last_interval
+            prefix_at_e = last_prefix
+        append(
+            RawSegment(
+                t0=float(tt[s]),
+                t1=t1,
+                value=float(v),
+                spans_gap=prefix_at_e - int(gap_prefix[s]) > 0,
+            )
+        )
+    return out
+
+
+def _build_segments_slow(series, t, gap_threshold_s, single_sample_ms, n):
+    """逐样本路径：字符串枚举/含 NaN/Inf 的数值信号（保留原始语义）。"""
     keys = [value_key(norm_value(raw)) for raw in series.v]
     starts = [0] + [i for i in range(1, n) if keys[i] != keys[i - 1]]
     vals = [norm_value(raw) for raw in series.v]
-    # 单采样信号没有下一个采样可定义结束时刻，给一个名义时长，避免被静默丢弃。
     last_interval = (
         float(t[-1] - t[-2]) if n >= 2 else max(0.0, float(single_sample_ms)) / 1000.0
     )
@@ -86,6 +146,28 @@ def _segment_kind_label(vd, cfg: EngineConfig) -> tuple[str, str, str, bool]:
     return phase, label, kind, bool(vd.is_failure and kind == KIND_PHASE)
 
 
+def _batch_values_at(series: SignalSeries, t0s) -> list:
+    """批量阶跃保持取值：对一组时刻返回归一值（等价逐个 value_at，向量化）。
+
+    value_at 语义：searchsorted(t, ts, "right") - 1，越界取首样本，再 norm_value。
+    数值且全有限时 round(raw, 6) 向量化；否则逐元素 norm_value 兜底。
+    6.4 万段 × 逐次 value_at（searchsorted+norm_value）是引擎热点，批量后
+    一次 searchsorted + 一次 round。
+    """
+    ts = np.asarray(t0s, dtype=np.float64)
+    idx = np.searchsorted(series.t, ts, side="right") - 1
+    np.maximum(idx, 0, out=idx)
+    raw = series.v[idx]
+    is_numeric = np.issubdtype(series.v.dtype, np.number) and not np.issubdtype(
+        series.v.dtype, np.bool_
+    )
+    if is_numeric:
+        rf = np.asarray(raw, dtype=np.float64)
+        if bool(np.isfinite(rf).all()):
+            return np.round(rf, 6).tolist()
+    return [norm_value(x) for x in raw]
+
+
 def semantic_segments(
     file: str,
     channel: str,
@@ -97,14 +179,53 @@ def semantic_segments(
     resolver: Resolver,
 ) -> list[PhaseSegment]:
     """一个信号 → 全部语义段（分段统计表的数据源）。"""
+    raws = rle_segments(series, cfg.gap_threshold_s,
+                        max(float(cfg.glitch_ms), float(cfg.min_phase_ms), 1.0))
+    if not raws:
+        return []
+    # 批量预取目标档/当前档在每段 t0 的归一值，避免逐段 value_at 调用
+    t0s = [rs.t0 for rs in raws]
+    tgt_vals = _batch_values_at(target_series, t0s) if target_series is not None else None
+    cur_vals = _batch_values_at(current_series, t0s) if current_series is not None else None
+
     segs: list[PhaseSegment] = []
-    single_sample_ms = max(float(cfg.glitch_ms), float(cfg.min_phase_ms), 1.0)
-    for rs in rle_segments(series, cfg.gap_threshold_s, single_sample_ms):
+    # 局部缓存：段值重复率很高（连续信号唯一值远少于段数），且 rs.value / 批量
+    # 取值已是归一值，可直接当缓存 key，避免每个段重复走 resolver 的 norm_value。
+    vd_cache: dict = {}
+    tgt_labels: dict = {}
+    cur_labels: dict = {}
+    missing = object()
+    value_def = resolver.value_def
+    gear_label = resolver.gear_label
+    tgt_name = target_series.name if target_series is not None else ""
+    cur_name = current_series.name if current_series is not None else ""
+    for i, rs in enumerate(raws):
         if rs.duration_ms < cfg.glitch_ms:
             continue
-        vd = resolver.value_def(signal, rs.value)
-        phase, label, kind, is_failure = _segment_kind_label(vd, cfg)
-        axis = vd.axis if vd else ""
+        v = rs.value
+        meta = vd_cache.get(v, missing)
+        if meta is missing:
+            vd = value_def(signal, v)
+            phase, label, kind, is_failure = _segment_kind_label(vd, cfg)
+            meta = (phase, label, kind, is_failure, vd.axis if vd else "")
+            vd_cache[v] = meta
+        phase, label, kind, is_failure, axis = meta
+        if target_series is not None:
+            tv = tgt_vals[i]
+            target_gear = tgt_labels.get(tv, missing)
+            if target_gear is missing:
+                target_gear = gear_label(tgt_name, tv)
+                tgt_labels[tv] = target_gear
+        else:
+            target_gear = ""
+        if current_series is not None:
+            cv = cur_vals[i]
+            current_gear = cur_labels.get(cv, missing)
+            if current_gear is missing:
+                current_gear = gear_label(cur_name, cv)
+                cur_labels[cv] = current_gear
+        else:
+            current_gear = ""
         segs.append(
             PhaseSegment(
                 phase=phase,
@@ -114,19 +235,11 @@ def semantic_segments(
                 t0=rs.t0,
                 t1=rs.t1,
                 source_signal=signal,
-                raw_value=rs.value,
+                raw_value=v,
                 label=label,
                 kind=kind,
-                target_gear=(
-                    resolver.gear_label(target_series.name, target_series.value_at(rs.t0))
-                    if target_series is not None
-                    else ""
-                ),
-                current_gear=(
-                    resolver.gear_label(current_series.name, current_series.value_at(rs.t0))
-                    if current_series is not None
-                    else ""
-                ),
+                target_gear=target_gear,
+                current_gear=current_gear,
                 spans_gap=rs.spans_gap,
                 is_failure=is_failure,
             )

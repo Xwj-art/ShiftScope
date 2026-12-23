@@ -27,6 +27,9 @@ hiddenimports += [
 
 # pandas / numpy / openpyxl are covered by PyInstaller hooks, but pin them.
 hiddenimports += ["pandas", "numpy", "openpyxl", "openpyxl.styles", "openpyxl.utils"]
+# 可选 BLF C 扩展：已编译 .pyd 时由 PyInstaller 作为二进制收集，
+# 未编译则运行时自动回退 numpy 实现。
+hiddenimports += ["shiftscope.ingest._blf_fast_c", "shiftscope.ingest._asc_fast_c"]
 
 # Heavy, unused Qt modules -> exclude to keep the package small.
 excludes = [

@@ -51,6 +51,8 @@ class ShiftEvent:
     repeated: bool = False
     repeated_detail: str = "N"
     abnormal: list[str] = field(default_factory=list)
+    # 事件窗口内各信号的首值/末值：signal → (起始值, 结束值)
+    signal_endpoints: dict[str, tuple] = field(default_factory=dict)
 
     @property
     def total_ms(self) -> float:
