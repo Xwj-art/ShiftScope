@@ -398,3 +398,36 @@ def test_can_message_cache_reused_for_same_message_signals(monkeypatch):
         exp = ref.get(name)
         assert np.array_equal(got.t, exp.t)
         assert np.array_equal(got.v, exp.v)
+
+
+def test_multiple_continuous_other_signals_both_get_endpoint_columns():
+    """两个连续量「其他信号」都必须在换挡事件表出现起始值/结束值两列。"""
+    from tests.fixtures import make_series, make_recording, _gear_values
+    from shiftscope.core import (
+        ChannelConfig, DataBundle, EngineConfig, KIND_PHASE, ValueDef,
+    )
+    from shiftscope.engine import DefaultEngine
+
+    gear = make_series("Gear", [(0.0, 0), (0.2, 1)], 0.6)
+    phase = make_series("Phase", [(0.0, 0), (0.1, 3), (0.25, 0)], 0.6)
+    spd = make_series("Spd", [(0.0, 100), (0.15, 1500), (0.3, 200)], 0.6)
+    trq = make_series("Trq", [(0.0, 10), (0.15, 300), (0.3, 20)], 0.6)
+    rec = make_recording("f", {"Gear": gear, "Phase": phase, "Spd": spd, "Trq": trq})
+    cfg = EngineConfig(
+        channels=[ChannelConfig(
+            name="ch1", target_gear_signal="Gear", state_signal="Phase",
+            other_signals=["Spd", "Trq"],
+        )],
+        values=[
+            *_gear_values("Gear"),
+            ValueDef("Phase", 0, KIND_PHASE, "降扭"),
+            ValueDef("Phase", 3, KIND_PHASE, "进档"),
+        ],
+        signal_labels={"Spd": "电机转速", "Trq": "电机扭矩"},
+    )
+    result = DefaultEngine().analyze(DataBundle([rec]), cfg)
+    cols = result.stat_tables[1].columns
+    for label in ("电机转速起始值", "电机转速结束值", "电机扭矩起始值", "电机扭矩结束值"):
+        assert label in cols, cols
+    assert cols.index("电机扭矩结束值") < cols.index("异常项")
+    assert "电机扭矩" in result.stat_tables[0].columns
