@@ -194,4 +194,34 @@ def build_event_table(
                 row += [_fmt_num(ep[0]), _fmt_num(ep[1])]
         row.append("; ".join(ev.abnormal) or "")
         rows.append(row)
+
+    # 末尾按「通道 + 档位切换」追加各类换挡的平均值行（跨文件合并，不分文件）。
+    # 序号列写非数字的「平均」：可视化解析时会自动跳过这些汇总行（它们不是事件）。
+    phase_cols = cfg.phase_columns()
+    groups: dict[tuple[str, str], list[ShiftEvent]] = {}
+    for ev in events:
+        gkey = (ev.channel, f"{ev.from_gear}→{ev.to_gear}")
+        groups.setdefault(gkey, []).append(ev)
+    for (channel, gear_text), evs in groups.items():
+        n = len(evs)
+        avg_total = sum(ev.total_ms for ev in evs) / n
+        summary: list = [
+            "平均", channel, "全部文件", "", "", round(avg_total, 3), gear_text,
+            "", "", "",
+        ]
+        for label, axis in phase_cols:
+            vals = [
+                v for ev in evs
+                if (v := ev.phase_total_ms(label, axis)) is not None
+            ]
+            summary.append(round(sum(vals) / len(vals), 3) if vals else None)
+        unassigned = [
+            max(0.0, ev.total_ms - min(ev.assigned_ms(), ev.total_ms)) for ev in evs
+        ]
+        summary.append(round(sum(unassigned) / n, 3))
+        # 其他信号的起始值/结束值是物理量瞬时值，不做平均，留空；
+        # 平均值只统计时间列（时长、各阶段耗时、未归属）。
+        summary += [""] * (2 * len(endpoint_signals))
+        summary.append("")
+        rows.append(summary)
     return StatTable(name="换挡事件", columns=cols, rows=rows, note=TIME_NOTE)

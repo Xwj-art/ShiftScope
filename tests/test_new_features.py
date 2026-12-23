@@ -431,3 +431,52 @@ def test_multiple_continuous_other_signals_both_get_endpoint_columns():
         assert label in cols, cols
     assert cols.index("电机扭矩结束值") < cols.index("异常项")
     assert "电机扭矩" in result.stat_tables[0].columns
+
+
+def test_event_table_average_rows_per_shift_type():
+    """换挡事件表末尾追加各类「档位切换」的平均值行：跨文件合并、另起一行。"""
+    from shiftscope.core import (
+        KIND_PHASE, ChannelConfig, EngineConfig, PhaseSegment, ShiftEvent, ValueDef,
+    )
+    from shiftscope.engine.stats import build_event_table
+
+    cfg = EngineConfig(
+        channels=[ChannelConfig("ch", state_signal="St")],
+        values=[
+            ValueDef("St", 1, KIND_PHASE, "摘档"),
+            ValueDef("St", 2, KIND_PHASE, "进档"),
+        ],
+    )
+
+    def seg(t0, t1, label, val):
+        return PhaseSegment(
+            phase=label, channel="ch", file="f", t0=t0, t1=t1,
+            source_signal="St", raw_value=val, label=label, kind=KIND_PHASE,
+        )
+
+    def ev(idx, file, t0, t1, frm, to, phases):
+        return ShiftEvent(
+            index=idx, channel="ch", file=file, t0=t0, t1=t1,
+            from_gear=frm, to_gear=to, phases=phases,
+        )
+
+    events = [
+        ev(1, "a", 0.0, 0.1, "1档", "2档", [seg(0.0, 0.1, "进档", 2)]),
+        ev(2, "b", 0.0, 0.3, "1档", "2档", [seg(0.0, 0.3, "进档", 2)]),
+        ev(3, "a", 1.0, 1.2, "2档", "1档", [seg(1.0, 1.2, "摘档", 1)]),
+    ]
+    table = build_event_table(events, cfg)
+    assert len(table.rows) == len(events) + 2  # 3 条明细 + 2 类档位切换各一行平均
+    avg_rows = table.rows[-2:]
+    assert all(r[0] == "平均" for r in avg_rows)
+    assert all(r[2] == "全部文件" for r in avg_rows)  # 不分文件
+    by_gear = {r[table.columns.index("档位切换")]: r for r in avg_rows}
+    up = by_gear["1档→2档"]
+    assert up[table.columns.index("时长(ms)")] == pytest.approx(200.0)
+    assert up[table.columns.index("进档(ms)")] == pytest.approx(200.0)
+    assert up[table.columns.index("未归属(ms)")] == pytest.approx(0.0)
+    down = by_gear["2档→1档"]
+    assert down[table.columns.index("时长(ms)")] == pytest.approx(200.0)
+    assert down[table.columns.index("摘档(ms)")] == pytest.approx(200.0)
+    # 没有发生过的阶段平均为 None（显示 /）
+    assert down[table.columns.index("进档(ms)")] is None

@@ -59,6 +59,9 @@ _DBC_SUFFIXES = (".blf", ".asc")  # 这两种格式必须选择 DBC（契约 §4
 
 # 阶段时长阈值（ms）：直接填「摘档/调速/进档」三个阶段，时长超过阈值即记入异常项。
 PHASE_THRESHOLD_LABELS: tuple[str, ...] = ("摘档", "调速", "进档")
+PHASE_THRESHOLD_DEFAULTS: dict[str, float] = {
+    "摘档": 250.0, "调速": 350.0, "进档": 250.0,
+}
 
 
 def _abs_path(path: str) -> str:
@@ -469,7 +472,7 @@ class MainWindow(QMainWindow):
             spin = QDoubleSpinBox(ph_box)
             spin.setRange(0.0, 1e6)
             spin.setDecimals(1)
-            spin.setValue(0.0)
+            spin.setValue(PHASE_THRESHOLD_DEFAULTS[label])
             tip = f"{label}阶段耗时超过此值即计入「异常项」；0 表示不判定"
             spin.setToolTip(tip)
             lbl = QLabel(f"{label}阈值 (ms)", ph_box)
@@ -532,7 +535,8 @@ class MainWindow(QMainWindow):
         rng_row.addWidget(btn_range_del)
         rng_row.addStretch(1)
         rng_lay.addLayout(rng_row)
-        lay.addWidget(ab_box, 1)
+        # 异常口径区按内容自适应高度，多余空间留在页面底部，不在组内摊成大片空白
+        lay.addWidget(ab_box, 0)
         lay.addStretch(1)
         return page
 
@@ -749,7 +753,7 @@ class MainWindow(QMainWindow):
             }
             vals.discard(0.0)
             spin.blockSignals(True)
-            spin.setValue(max(vals) if vals else 0.0)
+            spin.setValue(max(vals) if vals else PHASE_THRESHOLD_DEFAULTS[label])
             spin.blockSignals(False)
         self._load_range_table(cfg)
         self.viz.set_config(cfg)

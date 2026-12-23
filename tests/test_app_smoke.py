@@ -741,7 +741,9 @@ def test_config_export_import_roundtrip(qapp, tmp_path):
     assert cfg2.channels[0].state_signal == "ETC7_OutGearStatus"
     assert cfg2.channels[0].current_gear_signal == "ETC2_CurrentGear"
     assert cfg2.channels[0].target_gear_signal == "ETC2_TargetGear"
-    assert cfg2.channels[0].abnormal_thresholds_ms == {"摘档": 321.0}
+    assert cfg2.channels[0].abnormal_thresholds_ms == {
+        "摘档": 321.0, "调速": 350.0, "进档": 250.0,
+    }
     assert win2._phase_spins["摘档"].value() == 321.0
     assert cfg2.glitch_ms == 7.5
     a = {(v.signal, v.value, v.kind, v.label, v.ordinal, v.axis) for v in cfg.values}
@@ -988,6 +990,34 @@ def test_phase_threshold_spins_drive_abnormal_config(qapp):
     win.close()
 
 
+def test_phase_thresholds_default_250_350_250(qapp):
+    """阶段阈值默认值：摘档 250、调速 350、进档 250；导入空阈值配置也恢复默认。"""
+    from shiftscope.app.main_window import MainWindow
+
+    win = MainWindow()
+    assert {k: v.value() for k, v in win._phase_spins.items()} == {
+        "摘档": 250.0, "调速": 350.0, "进档": 250.0
+    }
+    win.set_bundle(make_bundle())
+    win.picker.set_all_checked(True)
+    _annotate_standard(win.picker)
+    _wire_channel(win.picker)
+    cfg = win.build_config()
+    assert cfg.channels[0].abnormal_thresholds_ms == {
+        "摘档": 250.0, "调速": 350.0, "进档": 250.0
+    }
+    # 导入一个没有阶段阈值的配置：仍回到默认值，而不是 0
+    cfg.channels[0].abnormal_thresholds_ms = {}
+    win._phase_spins["摘档"].setValue(0.0)
+    win._phase_spins["调速"].setValue(0.0)
+    win._phase_spins["进档"].setValue(0.0)
+    win._apply_config(cfg)
+    assert {k: v.value() for k, v in win._phase_spins.items()} == {
+        "摘档": 250.0, "调速": 350.0, "进档": 250.0
+    }
+    win.close()
+
+
 def _send_wheel(widget):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
@@ -1101,3 +1131,29 @@ def test_import_config_clears_previous_signal_state(qapp, tmp_path):
     assert p2.values_table.rowCount() == 6
     win1.close()
     win2.close()
+
+
+def test_viz_time_columns_only_phase_columns(qapp):
+    """可视化时间列只允许阶段耗时列；电机扭矩/转速起始值等一律不出现，平均行不算事件。"""
+    import pandas as pd
+    from shiftscope.viz.data import parse_sheet
+
+    df = pd.DataFrame({
+        "序号": [1, "平均"],
+        "通道": ["中桥", "中桥"],
+        "文件": ["a.blf", "全部文件"],
+        "时长(ms)": [650.0, 650.0],
+        "档位切换": ["1档→2档", "1档→2档"],
+        "2轴摘档(ms)": [120.0, 120.0],
+        "4轴进档(ms)": [200.0, 200.0],
+        "未归属(ms)": [0.0, 0.0],
+        "电机扭矩起始值": [0.0, ""],
+        "电机扭矩结束值": [0.0, ""],
+        "电机转速起始值": [0.0, ""],
+        "电机转速结束值": [0.625, ""],
+        "异常项": ["", ""],
+    })
+    sd = parse_sheet("换挡事件", df)
+    assert [c.key for c in sd.columns] == ["2轴摘档(ms)", "4轴进档(ms)"]
+    assert len(sd.events) == 1  # 「平均」汇总行被忽略
+    assert sd.events[0].no == 1.0

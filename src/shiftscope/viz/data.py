@@ -171,10 +171,14 @@ def parse_sheet(name: str, df: pd.DataFrame, prev_checked: dict[str, bool] | Non
     # 换挡总时间：取「时长(ms)」列；它不进入绘图时间列，仅供总时间统计使用
     k_total = find_key(keys, ["时长"])
 
-    # 自动枚举数值列作为可选时间列（扫描前 60 行）
+    # 自动枚举数值列作为可选时间列（扫描前 60 行）。
+    # 只接受阶段耗时列（统一以 "(ms)" 结尾）；电机扭矩/转速起始值/结束值等
+    # 非阶段数值列一律不进入可视化。
     found, sample_n = [], min(60, len(df))
     for k in keys:
         if META_RE.match(k):
+            continue
+        if not k.endswith("(ms)"):
             continue
         if any(num(df.iloc[i][k]) is not None for i in range(sample_n)):
             found.append(k)
