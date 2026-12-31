@@ -70,28 +70,52 @@ def _row_of(t, sig, val):
     raise AssertionError(f"no row {sig}={val}")
 
 
-def _mark_discrete(picker, *names):
-    """模拟用户：把信号列表「值类型」下拉从默认「连续」改成「离散」。"""
-    from PySide6.QtWidgets import QComboBox
+def _signal_rows(t, sig):
+    return [r for r in range(t.rowCount()) if t.item(r, 0).text() == sig]
 
-    tree = picker.tree
-    for i in range(tree.topLevelItemCount()):
-        item = tree.topLevelItem(i)
-        if item.text(0) in names:
-            combo = tree.itemWidget(item, 5)
-            assert isinstance(combo, QComboBox)
-            combo.setCurrentIndex(combo.findData(True))  # True = 离散
+
+def _kind_combo(t, r):
+    return t.cellWidget(r, 4)
+
+
+def _pick_kind(combo, kind_tuple):
+    idx = next(i for i in range(combo.count()) if combo.itemData(i) == kind_tuple)
+    combo.setCurrentIndex(idx)
+    return idx
+
+
+def _mark_discrete(picker, *names):
+    """模拟用户新交互：语义类型选「阶段」→ 读取并展开出现值，再统一改回「未标注」。"""
+    from shiftscope.app.signal_picker import KIND_PHASE, KIND_UNLABELLED
+
+    t = picker.values_table
+    for name in names:
+        rows = _signal_rows(t, name)
+        assert rows, f"信号列表未找到 {name}"
+        if len(rows) == 1 and t.cellWidget(rows[0], 4) is not None:
+            hint = t.item(rows[0], 2).text()
+            if hint in ("（整段取值）", "（正在读取出现值…）"):
+                _pick_kind(_kind_combo(t, rows[0]), (KIND_PHASE, False))
+                # 若走了后台读取，等待完成后再继续（夹具通常已带出现值，不触发）
+                pending = getattr(picker, "_obs_pending", set())
+                if name in pending:
+                    import time as _time
+                    from PySide6.QtWidgets import QApplication
+                    deadline = _time.monotonic() + 5.0
+                    while name in picker._obs_pending and _time.monotonic() < deadline:
+                        QApplication.processEvents()
+                        _time.sleep(0.005)
+        rows = _signal_rows(t, name)
+        assert len(rows) >= 2, f"{name} 未展开出现值"
+        _pick_kind(_kind_combo(t, rows[0]), (KIND_UNLABELLED, False))
 
 
 def _set_kind(t, picker, sig, val, kind_tuple):
     """模拟用户：在语义类型下拉里选 kind_tuple（同信号全部统一）。"""
     r = _row_of(t, sig, val)
     combo = t.cellWidget(r, 4)
-    idx = next(i for i in range(combo.count()) if combo.itemData(i) == kind_tuple)
-    combo.setCurrentIndex(idx)
+    _pick_kind(combo, kind_tuple)
     return r
-
-
 def _annotate_standard(picker):
     """模拟用户标注：档位信号 + 阶段信号（ETC7_OutGearStatus=摘档）。"""
     from shiftscope.app.signal_picker import KIND_GEAR, KIND_PHASE
@@ -145,9 +169,9 @@ def test_main_window_and_value_catalog(qapp):
     assert {tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())} == set(SIGNAL_VALUES)
     win.picker.set_all_checked(True)
     assert set(win.picker.checked_names()) == set(SIGNAL_VALUES)
-    # 默认全部「连续」：每个信号只一行
+    # 默认每个信号只一行（不读信号值）
     assert win.picker.values_table.rowCount() == len(SIGNAL_VALUES)
-    # 改成「离散」后才列出现值目录：每个信号每个值一行
+    # 语义选档位/阶段后才展开出现值：每个信号每个值一行
     _mark_discrete(win.picker, *SIGNAL_VALUES)
     n_rows = sum(len(v) for v in SIGNAL_VALUES.values())
     assert win.picker.values_table.rowCount() == n_rows
@@ -322,7 +346,7 @@ def test_full_flow_with_fakes(qapp, monkeypatch, tmp_path):
 
     fake_engine.DefaultEngine = DefaultEngine
     fake_ingest = types.ModuleType("shiftscope.ingest")
-    def fake_open_many(paths, dbc_paths=None, progress=None):
+    def fake_open_many(paths, dbc_paths=None, progress=None, warm_signals=None):
         if progress is not None:
             progress("加载 1/1", 0.5)
             progress("加载 1/1", 1.0)
@@ -408,8 +432,11 @@ def test_continuous_signal_single_row_with_label(qapp):
     assert len(rows) == 1
     r = rows[0]
     assert t.item(r, 2).text() == _CONTINUOUS_HINT
-    # 语义类型被禁用（固定其他）
-    assert not t.cellWidget(r, 4).isEnabled()
+    # 语义类型可用（选档位/阶段才会去读取出现值）；默认其他
+    from shiftscope.app.signal_picker import KIND_IGNORE
+    kind_combo = t.cellWidget(r, 4)
+    assert kind_combo.isEnabled()
+    assert kind_combo.currentData() == (KIND_IGNORE, False)
     # 含义可填
     item = t.item(r, 5)
     assert item.flags() & item.flags().ItemIsEditable
@@ -655,14 +682,14 @@ def test_load_button_only_loads_checked_files(qapp):
     win.close()
 
 
-def test_lazy_signal_loaded_only_when_marked_discrete(qapp):
-    """默认「连续」勾选也不读采样；只有把值类型改成「离散」才按需加载出现值。"""
+def test_lazy_signal_loaded_only_when_phase_or_gear_selected(qapp):
+    """勾选不读采样；只有语义类型选「档位/阶段」才后台读取出现值并展开。"""
     from dataclasses import replace
 
-    from PySide6.QtWidgets import QComboBox
-
     from shiftscope.app.main_window import MainWindow
-    from shiftscope.app.signal_picker import _CONTINUOUS_HINT
+    from shiftscope.app.signal_picker import (
+        KIND_GEAR, KIND_IGNORE, KIND_PHASE, KIND_UNLABELLED, _CONTINUOUS_HINT,
+    )
     from shiftscope.core import DataBundle, Recording, SignalMeta, SignalSeries
 
     calls = []
@@ -687,30 +714,39 @@ def test_lazy_signal_loaded_only_when_marked_discrete(qapp):
     picker = win.picker
     assert calls == []  # 仅打开不触发采样读取
     picker.set_all_checked(True)
-    assert calls == []  # 默认连续：勾选也不读采样
+    assert calls == []  # 勾选也不读采样
     t = picker.values_table
     assert t.rowCount() == 1
     assert t.item(0, 2).text() == _CONTINUOUS_HINT
+    # 信号列表不再有「值类型」列
+    assert picker.tree.columnCount() == 5
+    combo = t.cellWidget(0, 4)
+    assert combo is not None and combo.isEnabled()
+    assert combo.currentData() == (KIND_IGNORE, False)
 
-    # 信号列表的「值类型」下拉：2 选 1，默认连续
-    item = picker.tree.topLevelItem(0)
-    combo = picker.tree.itemWidget(item, 5)
-    assert isinstance(combo, QComboBox)
-    assert [combo.itemText(i) for i in range(combo.count())] == ["连续", "离散"]
-    assert combo.currentData() is False
+    # 选「未标注 / 其他」都不读取信号值
+    _pick_kind(combo, (KIND_UNLABELLED, False))
+    _pick_kind(combo, (KIND_IGNORE, False))
+    assert calls == []
+    assert t.rowCount() == 1
 
-    # 改成离散 → 才读该信号并列出出现值
-    combo.setCurrentIndex(combo.findData(True))
+    # 选「阶段」→ 后台读取出现值并展开（点击本身立即返回）
+    _pick_kind(combo, (KIND_PHASE, False))
+    win.wait_for_workers()
     assert calls == ["LazySignal"]
     assert t.rowCount() == 2
     assert picker.discrete_signals() == ["LazySignal"]
     assert picker.is_continuous_signal("LazySignal") is False
-
-    # 切回连续 → 恢复一行，不重复读采样
-    combo.setCurrentIndex(combo.findData(False))
+    # 所有展开值统一为阶段
+    assert all(
+        picker._effective_kind(r) == KIND_PHASE for r in range(t.rowCount())
+    )
+    # 改回其它类型也保持已展开，不再重复读采样
+    _pick_kind(_kind_combo(t, 0), (KIND_GEAR, False))
     assert calls == ["LazySignal"]
-    assert t.rowCount() == 1
-    assert picker.is_continuous_signal("LazySignal") is True
+    assert all(
+        picker._effective_kind(r) == KIND_GEAR for r in range(t.rowCount())
+    )
     win.close()
 
 
@@ -1048,15 +1084,15 @@ def test_mouse_wheel_never_changes_combo_values(qapp):
     _send_wheel(kind)
     assert kind.currentIndex() == before
 
-    # 信号树上的「值类型」下拉也不能被滚轮切换
+    # 信号树不再有「值类型」列：滚轮经过不改变任何语义状态
+    assert picker.tree.columnCount() == 5
     item = next(
         picker.tree.topLevelItem(i) for i in range(picker.tree.topLevelItemCount())
         if picker.tree.topLevelItem(i).text(0) == "ETC7_OutGearStatus"
     )
-    cont = picker.tree.itemWidget(item, 5)
-    before = cont.currentIndex()
-    _send_wheel(cont)
-    assert cont.currentIndex() == before
+    assert picker.tree.itemWidget(item, 4) is None
+    _send_wheel(picker.tree)
+    assert picker.is_continuous_signal("ETC7_OutGearStatus") is False
 
     # 角色下拉、阶段阈值数值框同样不受滚轮影响
     combo = picker.state_combo("通道1")
@@ -1072,7 +1108,7 @@ def test_mouse_wheel_never_changes_combo_values(qapp):
 
 
 def test_one_signal_can_only_hold_one_role(qapp):
-    """同通道内一个信号只能占一个角色：换角色时自动从旧角色上移除。"""
+    """同通道内一个信号只能占一个角色；三种角色信号不再出现在「其他信号」列表。"""
     from PySide6.QtCore import Qt
     from shiftscope.app.main_window import MainWindow
 
@@ -1082,16 +1118,30 @@ def test_one_signal_can_only_hold_one_role(qapp):
     picker.set_all_checked(True)
     _annotate_standard(picker)
     _wire_channel(picker)
+
+    def other_texts():
+        lst = picker.other_list("通道1")
+        return [lst.item(i).text() for i in range(lst.count())]
+
+    # 已占当前档/目标档/状态角色的信号必须从「其他信号」列表中消失
+    assert {"ETC2_CurrentGear", "ETC2_TargetGear", "ETC7_OutGearStatus"}.isdisjoint(
+        other_texts()
+    )
     # 把 target 信号同时选成 state → 它必须从 target 上消失
     state = picker.state_combo("通道1")
     state.setCurrentIndex(state.findData("ETC2_TargetGear"))
     assert state.currentData() == "ETC2_TargetGear"
     assert picker.role_combo("通道1", "target_gear_signal").currentData() is None
-    # 再把它勾进「其他信号」→ 它必须从 state 上消失，角色列只显示「其他」
+    assert "ETC2_CurrentGear" not in other_texts()
+    assert "ETC2_TargetGear" not in other_texts()
+    # 不再占三种角色后，信号重新出现在「其他信号」列表；勾入后状态角色被清空
+    state.setCurrentIndex(0)
+    assert "ETC2_TargetGear" in other_texts()
     lst = picker.other_list("通道1")
     it = next(lst.item(i) for i in range(lst.count()) if lst.item(i).text() == "ETC2_TargetGear")
     it.setCheckState(Qt.CheckState.Checked)
     assert picker.state_combo("通道1").currentData() is None
+    assert "ETC2_TargetGear" in other_texts()
     t = picker.values_table
     r = _row_of(t, "ETC2_TargetGear", 1.0)
     assert t.item(r, 1).text() == "其他"
@@ -1157,3 +1207,59 @@ def test_viz_time_columns_only_phase_columns(qapp):
     assert [c.key for c in sd.columns] == ["2轴摘档(ms)", "4轴进档(ms)"]
     assert len(sd.events) == 1  # 「平均」汇总行被忽略
     assert sd.events[0].no == 1.0
+
+
+def test_viz_hover_status_empty_plot(qapp):
+    """未导入/未分析任何文件（或无绘图数据）时悬停不显示坐标数值；有数据时仍正常。"""
+    import pandas as pd
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from shiftscope.viz.data import parse_sheet
+    from shiftscope.viz.panel import VizPanel
+    from shiftscope.viz.plot import ScatterPlot
+
+    def move_mouse(widget, pos):
+        p = QPointF(*pos) if isinstance(pos, tuple) else QPointF(pos)
+        ev = QMouseEvent(
+            QEvent.Type.MouseMove, p, p,
+            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(widget, ev)
+
+    # 1) 空画布：可视化页右上角状态栏保持默认提示，不能按默认坐标范围冒出数值
+    viz = VizPanel()
+    viz.resize(900, 600)
+    viz.show()
+    r = viz.plot.plot_rect()
+    center = (r.center().x(), r.center().y())
+    move_mouse(viz.plot, center)
+    assert viz.status.text() == "悬停查看数值"
+    assert "悬停 序号" not in viz.status.text()
+
+    # 2) 有事件但未勾选时间列：同样无可绘制数据，不应显示悬停数值
+    df = pd.DataFrame({
+        "序号": [35],
+        "文件": ["a.dat"],
+        "档位切换": ["1档→2档"],
+        "2轴摘档(ms)": [130.2],
+    })
+    sd = parse_sheet("换挡事件", df)
+    plot = ScatterPlot()
+    plot.resize(800, 500)
+    plot.update_data(sd.events, [], [], {})
+    got: list[str] = []
+    plot.statusChanged.connect(got.append)
+    pr = plot.plot_rect()
+    move_mouse(plot, pr.center())
+    assert got[-1] == "悬停查看数值"
+
+    # 3) 正常有绘图数据时，悬停仍显示坐标读数
+    plot.update_data(sd.events, sd.columns, sd.shift_types, {})
+    got.clear()
+    move_mouse(plot, pr.center())
+    assert "悬停 序号" in got[-1]
+    assert "时间" in got[-1]
+    viz.close()

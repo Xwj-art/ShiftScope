@@ -2,14 +2,13 @@
 
 界面分三块，块间用 QSplitter（可拖动分隔条放大任一区块），每块标题右侧 ▾/▸ 可折叠：
 - ① 信号列表：可勾选、可搜索（默认正则）、右键复制信号名、全选只作用于当前筛选；
-  「值类型」列是 2 选 1 下拉（连续 / 离散，默认连续）：
-  · 连续：不读信号值，出现值目录只列一行填含义（分析用到时才加载）
-  · 离散：才加载该信号的出现值，逐值标注语义
-- ② 出现值目录：语义三档（档位/阶段/其他）+ 含义 + 档序号(下拉 -1~8) + 轴
+  勾选后不读信号值；下方每个信号先只列一行，可自由填含义。
+- ② 出现值目录：语义类型（未标注/档位/阶段/其他）+ 含义 + 档序号(下拉 -1~8) + 轴
+  · 只有语义类型选「档位」或「阶段」时，才按需读取该信号的出现值
+    （后台线程，不阻塞界面）并展开为逐值行；改一个值同信号所有值统一
   · 档位：只填档序号（下拉 -1~8），含义固定 /（档位名由档序号自动生成）
   · 阶段：含义从 6 项中选（降扭/摘档/调速/进档/升扭/其他）；轴受表头开关控制
-  · 其他：含义自由填写
-  · 连续量信号（温度等）：只一行，含义自由填写（如"温度"）
+  · 其他 / 未标注：不读取信号值，保留单行，含义自由填写（如"温度"）
   · 真实值列：显示枚举对应的数值码（MDF3 转换表 param_val）
 - ③ 通道与角色：当前档/目标档/状态信号（均单选）+ 其他信号（可多选）
 
@@ -18,8 +17,8 @@
 
 from __future__ import annotations
 
+import logging
 import re
-from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -63,7 +62,7 @@ from shiftscope.core import (
     norm_value,
     value_key,
 )
-from .wheel_guard import install_wheel_guard
+from .wheel_guard import install_wheel_guard, wheel_guard_paused
 
 NO_SELECTION = "（未选择）"
 
@@ -72,9 +71,8 @@ NO_SELECTION = "（未选择）"
  COL_KIND, COL_LABEL, COL_ORDINAL, COL_AXIS) = range(8)
 VALUE_COLUMNS = ["信号", "角色", "值", "真实值", "语义类型", "含义", "档序号", "轴"]
 
-# 信号列表列：值为 2 选 1 下拉（连续 / 离散，默认连续）
-TREE_CONT_COL = 5
-TREE_HEADERS = ["信号名", "单位", "样本数(合计)", "时长(s)", "文件数", "值类型"]
+# 信号列表列（不再有“值类型”列：语义选档位/阶段时才读取出现值）
+TREE_HEADERS = ["信号名", "单位", "样本数(合计)", "时长(s)", "文件数"]
 
 # 语义三档（不要失败状态）
 KIND_CHOICES: list[tuple[str, tuple[str, bool]]] = [
@@ -85,7 +83,40 @@ KIND_CHOICES: list[tuple[str, tuple[str, bool]]] = [
 ]
 
 _ORDINAL_MIN, _ORDINAL_MAX = -1, 8
-_CONTINUOUS_HINT = "（连续值）"
+# 未展开出现值时的单行占位文本；避免界面出现“连续/离散”措辞
+_CONTINUOUS_HINT = "（整段取值）"
+_LOADING_HINT = "（正在读取出现值…）"
+LOG = logging.getLogger(__name__)
+
+
+def compile_signal_filter(
+    text: str, regex: bool = True, case_sensitive: bool = False
+) -> re.Pattern | None:
+    """编译信号名搜索匹配器（返回 None 表示不过滤）。
+
+    信号标注页与「信号曲线」搜索弹窗共用：正则默认开启、忽略大小写，
+    非法正则自动按 ``*targetG*`` 通配兜底，再失败退化为字面量。
+    """
+    flags = 0 if case_sensitive else re.IGNORECASE
+    if not text:
+        return None
+    if regex:
+        try:
+            return re.compile(text, flags)
+        except re.error:
+            glob = re.escape(text).replace(r"\*", ".*").replace(r"\?", ".")
+            try:
+                return re.compile(glob, flags)
+            except re.error:
+                return re.compile(re.escape(text), flags)
+    return re.compile(re.escape(text), flags)
+
+
+def signal_search_placeholder(regex: bool = True) -> str:
+    """搜索框提示文字跟「正则」开关一致，避免 `*targetG*` 与正则语义打架。"""
+    if regex:
+        return "搜索信号名…（正则，如 ETC2.*Gear；忽略大小写）"
+    return "搜索信号名…（字面量搜索；忽略大小写）"
 
 
 class _Section(QWidget):
@@ -154,12 +185,23 @@ class SignalPickerPanel(QWidget):
         self._other_lists: dict[str, QListWidget] = {}
         self._name_edits: dict[str, QLineEdit] = {}
         self._annotations: dict[tuple[str, tuple[str, Value]], dict] = {}
-        self._discrete: set[str] = set()  # 用户声明为「离散」的信号（默认全部连续）
+        self._tree_items: dict[str, QTreeWidgetItem] = {}  # 信号名 → 信号树行
+        # 已展开（或已请求展开）出现值的信号：语义类型选「档位/阶段」时加入；
+        # 仍作为配置字段 discrete_signals 的来源，保持引擎输出列逻辑不变。
+        self._discrete: set[str] = set()
+        self._pending_kind: dict[str, str] = {}  # 读取期间待统一应用的语义类型
+        self._obs_pending: set[str] = set()     # 等待后台读取出现值的信号
+        self._obs_running: set[str] = set()     # 当前 worker 正在处理的信号
         self._axis_enabled = False  # 轴列表头下拉：无 / 有（2轴/4轴）
         self._bundle: DataBundle | None = None
         self._merged_metas: dict = {}
         self._updating = False
         self._in_values_rebuild = False
+        self._roles_cache: dict[str, str] | None = None
+        # 出现值后台加载（任何格式都放后台，保证选择语义后交互立即返回）
+        self._obs_worker = None
+        self._obs_wanted: set[str] = set()
+        self._obs_progress: QProgressBar | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -186,7 +228,7 @@ class SignalPickerPanel(QWidget):
         row.addWidget(self.btn_all)
         row.addWidget(self.btn_none)
         row.addStretch(1)
-        row.addWidget(QLabel("勾选后，下方列出该信号出现过的值", self._top_sec.content))
+        row.addWidget(QLabel("勾选后下方先列一行；语义选「档位/阶段」才读取出现值", self._top_sec.content))
         top_l.addLayout(row)
 
         search_row = QHBoxLayout()
@@ -213,11 +255,6 @@ class SignalPickerPanel(QWidget):
         # 所有文件共用一套 DBC/标注：信号只列一次（多文件合并样本数/时长）
         self.tree.setColumnCount(len(TREE_HEADERS))
         self.tree.setHeaderLabels(TREE_HEADERS)
-        self.tree.headerItem().setToolTip(
-            TREE_CONT_COL,
-            "默认「连续」：不加载信号值，下方只列一行填含义；\n"
-            "改成「离散」才加载出现过的值，并逐值填含义。",
-        )
         self.tree.setAlternatingRowColors(True)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -356,8 +393,10 @@ class SignalPickerPanel(QWidget):
         previously_checked |= {sig for sig, _k in self._annotations}
         self._bundle = bundle
         self._updating = True
+        self.tree.setUpdatesEnabled(False)
         try:
             self.tree.clear()
+            self._tree_items.clear()
             metas = merge_signal_metas(bundle.recordings)
             self._merged_metas = metas
             file_counts: dict[str, int] = {}
@@ -378,12 +417,11 @@ class SignalPickerPanel(QWidget):
                 )
                 child.setData(0, Qt.ItemDataRole.UserRole, name)
                 self.tree.addTopLevelItem(child)
-                self.tree.setItemWidget(
-                    child, TREE_CONT_COL, self._make_continuity_combo(name)
-                )
-            for col, width in ((0, 360), (1, 70), (2, 100), (3, 80), (4, 70), (5, 92)):
+                self._tree_items[name] = child
+            for col, width in ((0, 360), (1, 70), (2, 100), (3, 80), (4, 70)):
                 self.tree.setColumnWidth(col, width)
         finally:
+            self.tree.setUpdatesEnabled(True)
             self._updating = False
         self._apply_tree_filter()
         if previously_checked:
@@ -395,67 +433,36 @@ class SignalPickerPanel(QWidget):
         """清空当前数据（删除全部文件后）：只重置数据相关区域，保留用户标注。"""
         self._bundle = None
         self._merged_metas = {}
+        self._obs_pending.clear()
+        self._pending_kind.clear()
         self._updating = True
         try:
             self.tree.clear()
+            self._tree_items.clear()
             self.values_table.setRowCount(0)
         finally:
             self._updating = False
         self._refresh_combo_items()
 
-    def _make_continuity_combo(self, name: str) -> QComboBox:
-        """信号列表的「值类型」下拉：连续（默认）/ 离散，2 选 1。"""
-        combo = QComboBox()
-        combo.addItem("连续", False)
-        combo.addItem("离散", True)
-        combo.setCurrentIndex(1 if name in self._discrete else 0)
-        combo.setToolTip(
-            "连续（默认）：不加载信号值，下方只列一行填含义；\n"
-            "离散：加载出现过的值并逐值填含义。"
-        )
-        combo.currentIndexChanged.connect(
-            lambda _i, n=name, c=combo: self._on_continuity_changed(
-                n, bool(c.currentData())
-            )
-        )
-        return combo
-
     # ------------------------------------------------------------ 信号名搜索
     def _update_search_placeholder(self) -> None:
-        """提示文字跟「正则」开关一致，避免 `*targetG*` 与正则语义打架。"""
-        if self.chk_regex.isChecked():
-            self.search_edit.setPlaceholderText(
-                "搜索信号名…（正则，如 ETC2.*Gear；忽略大小写）"
-            )
-        else:
-            self.search_edit.setPlaceholderText(
-                "搜索信号名…（字面量搜索；忽略大小写）"
-            )
+        self.search_edit.setPlaceholderText(
+            signal_search_placeholder(self.chk_regex.isChecked())
+        )
 
     def _on_search_mode_changed(self) -> None:
         self._update_search_placeholder()
         self._apply_tree_filter()
 
     def _apply_tree_filter(self) -> None:
-        text = self.search_edit.text()
-        flags = 0 if self.chk_case.isChecked() else re.IGNORECASE
-        regex = None
-        if text:
-            if self.chk_regex.isChecked():
-                try:
-                    regex = re.compile(text, flags)
-                except re.error:
-                    glob = re.escape(text).replace(r"\*", ".*").replace(r"\?", ".")
-                    try:
-                        regex = re.compile(glob, flags)
-                    except re.error:
-                        regex = re.compile(re.escape(text), flags)
-            else:
-                regex = re.compile(re.escape(text), flags)
-
+        pattern = compile_signal_filter(
+            self.search_edit.text(),
+            self.chk_regex.isChecked(),
+            self.chk_case.isChecked(),
+        )
         for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
-            item.setHidden(not (regex is None or bool(regex.search(item.text(0)))))
+            item.setHidden(not (pattern is None or bool(pattern.search(item.text(0)))))
 
     def _visible_signal_items(self) -> list[QTreeWidgetItem]:
         return [
@@ -504,7 +511,7 @@ class SignalPickerPanel(QWidget):
         if item.checkState(0) == Qt.CheckState.Checked:
             self._load_signal_values({name})
         self._read_annotations()
-        self._rebuild_values_table()
+        self._rebuild_values_table(read_annotations=False)
         self._refresh_combo_items()
 
     def _on_tree_context_menu(self, pos) -> None:
@@ -518,63 +525,227 @@ class SignalPickerPanel(QWidget):
         menu.exec(self.tree.mapToGlobal(pos))
 
     # ------------------------------------------------------- 出现值目录/语义标注
-    def _on_continuity_changed(self, name: str, discrete: bool) -> None:
-        """切换「值类型」下拉：离散才加载出现值；切回连续恢复单行。"""
-        if self._updating:
+    def _signal_row_indices(self, name: str) -> list[int]:
+        """出现值表里某信号当前占用的行号（通常 1 行占位或若干出现值行）。"""
+        t = self.values_table
+        out: list[int] = []
+        for r in range(t.rowCount()):
+            it = t.item(r, COL_SIGNAL)
+            if it is not None and it.text() == name:
+                out.append(r)
+        return out
+
+    def _values_table_row_loading(self, row: int) -> bool:
+        v = self.values_table.item(row, COL_VALUE)
+        return v is not None and v.text() == _LOADING_HINT
+
+    def _drop_continuous_annotation(self, name: str) -> None:
+        self._annotations.pop((name, value_key(_CONTINUOUS_HINT)), None)
+
+    def _apply_pending_kind_to_annotations(self, name: str, kind: str) -> None:
+        """展开出现值后：同信号所有值统一为用户刚选的语义类型。"""
+        meta = self._signal_meta(name)
+        if meta is None:
             return
-        self._read_annotations()
-        self.values_table.setRowCount(0)  # 防止 rebuild 时从旧表回读已丢弃的标注
-        if discrete:
-            self._discrete.add(name)
-            self._load_signal_values({name})
-        else:
-            self._discrete.discard(name)
-            hint_key = (name, value_key(_CONTINUOUS_HINT))
-            self._annotations = {
-                k: v for k, v in self._annotations.items()
-                if k[0] != name or k == hint_key
+        for v in meta.observed_values:
+            key = (name, value_key(norm_value(v)))
+            self._annotations[key] = {
+                "kind": kind,
+                "label": "",
+                "ordinal": 0 if kind == KIND_GEAR else None,
+                "axis": "",
+                "is_failure": False,
             }
-        self._updating = True
-        try:
+
+    def _on_placeholder_kind_changed(self, name: str, kind: str, row: int | None = None) -> None:
+        """单行信号选「档位/阶段」：按需读取出现值并展开为逐值标注。
+
+        已有出现值（CSV / 已解码缓存）时同步就地展开；需要读文件的信号一律放
+        后台线程，点击立即返回（占位行显示“正在读取出现值…”）。
+        """
+        self._drop_continuous_annotation(name)
+        self._discrete.add(name)
+        self._pending_kind[name] = kind
+        jobs = self._pending_value_jobs({name})
+        if row is None:
+            row = next(iter(self._signal_row_indices(name)), None)
+        if jobs:
+            self._obs_pending.add(name)
+            self._obs_wanted.add(name)
+            if row is not None:
+                v_item = self.values_table.item(row, COL_VALUE)
+                if v_item is not None:
+                    v_item.setText(_LOADING_HINT)
+                    v_item.setData(Qt.ItemDataRole.UserRole, None)
+                self._apply_column_applicability(rows=[row])
+            self._start_observed_worker()
+            return
+        self._apply_pending_kind_to_annotations(name, kind)
+        self._pending_kind.pop(name, None)
+        self._expand_signal_rows(name, row)
+
+    def _expand_signal_rows(self, name: str, start_row: int | None = None) -> bool:
+        """把占位单行就地替换为该信号的出现值行（不重建整张表，保持点击低延迟）。"""
+        if name in self._obs_pending:
+            return False
+        meta = self._signal_meta(name)
+        if meta is None or not meta.observed_values:
+            return False
+        t = self.values_table
+        if (start_row is not None and 0 <= start_row < t.rowCount()
+                and t.item(start_row, COL_SIGNAL) is not None
+                and t.item(start_row, COL_SIGNAL).text() == name):
+            rows = [start_row]
+        else:
+            rows = self._signal_row_indices(name)
+        if not rows:
+            return False
+        values = list(meta.observed_values)
+        if len(rows) == len(values):
+            # 已展开：仅按最新标注刷新这几行
+            self._apply_annotations_to_table(rows=rows)
+            self._apply_column_applicability(rows=rows)
+            return False
+        if len(rows) != 1:
             self._rebuild_values_table()
-        finally:
-            self._updating = False
-        self._refresh_combo_items()
+            return True
+        start = rows[0]
+        first_item = t.item(start, COL_VALUE)
+        if (first_item is None
+                or first_item.text() not in (_CONTINUOUS_HINT, _LOADING_HINT)):
+            self._rebuild_values_table()
+            return True
+        roles = (self._roles_cache if self._roles_cache is not None
+                 else self._signal_roles())
+        new_rows: list[int] = []
+        with wheel_guard_paused():
+            t.setUpdatesEnabled(False)
+            try:
+                t.removeRow(start)
+                for i, v in enumerate(values):
+                    r = start + i
+                    t.insertRow(r)
+                    self._fill_value_row(r, name, norm_value(v), roles)
+                    new_rows.append(r)
+                self._apply_annotations_to_table(rows=new_rows)
+                self._apply_column_applicability(rows=new_rows)
+            finally:
+                t.setUpdatesEnabled(True)
+        t.viewport().update()
+        self._position_axis_header_combo()
+        return True
 
     def _load_signal_values(self, names) -> None:
-        """只为「离散」信号加载出现值：按需解码该信号并回填出现值目录。
+        """为已展开（语义选过档位/阶段）的信号读取出现值。
 
-        连续信号不读值（分析真正用时由引擎按需加载）；已从目录里带出现值的
-        （如 CSV 直接解析出的）也无需再读。
+        统一走后台线程：任何格式的解码都不阻塞 UI；完成后自动回填目录并展开。
+        未选档位/阶段的信号不在这里读取（保持单行，不拿信号值）。
         """
         if self._bundle is None:
             return
         wanted = set(names) & self._discrete
         if not wanted:
             return
-        from shiftscope.ingest.values import observed
+        jobs = self._pending_value_jobs(wanted)
+        if not jobs:
+            return
+        pending = {name for _, name in jobs}
+        self._obs_wanted |= pending
+        self._obs_pending |= pending
+        LOG.info("信号出现值请求: 需要 %d 个信号, 待读取 %d 个 (文件,信号) 任务（后台线程）",
+                 len(wanted), len(jobs))
+        self._start_observed_worker()
 
-        changed = False
+    def _pending_value_jobs(self, wanted: set[str]) -> list[tuple[object, str]]:
+        jobs: list[tuple[object, str]] = []
+        if self._bundle is None:
+            return jobs
         for rec in self._bundle.recordings:
             for meta in list(rec.catalog):
-                if meta.name not in wanted or meta.observed_values:
-                    continue
-                try:
-                    series = rec.get(meta.name)
-                except Exception:
-                    continue
-                vals, _cont, counts = observed(series.v)
-                rec.update_meta(replace(
-                    meta,
-                    sample_count=len(series),
-                    t_min=float(series.t[0]) if len(series) else 0.0,
-                    t_max=float(series.t[-1]) if len(series) else 0.0,
-                    observed_values=vals,
-                    value_counts=counts,
-                ))
-                changed = True
-        if changed:
-            self._merged_metas = merge_signal_metas(self._bundle.recordings)
+                if meta.name in wanted and not meta.observed_values:
+                    jobs.append((rec, meta.name))
+        return jobs
+
+    def _start_observed_worker(self) -> None:
+        if self._bundle is None or not self._obs_wanted:
+            return
+        if self._obs_worker is not None and self._obs_worker.isRunning():
+            return
+        jobs = self._pending_value_jobs(set(self._obs_wanted))
+        self._obs_wanted.clear()
+        if not jobs:
+            return
+        self._obs_running = {name for _, name in jobs}
+        from .workers import ObservedValuesWorker
+
+        worker = ObservedValuesWorker(jobs, self)
+        self._obs_progress = QProgressBar(self)
+        self._obs_progress.setRange(0, max(1, len(jobs)))
+        self._obs_progress.setValue(0)
+        self._obs_progress.setFormat("读取信号出现值 %v / %m")
+        self._obs_progress.show()
+        worker.progress.connect(self._on_observed_progress)
+        worker.succeeded.connect(self._on_observed_ready)
+        worker.finished.connect(self._on_observed_finished)
+        self._obs_worker = worker
+        worker.start()
+
+    def _on_observed_progress(self, done: int, total: int) -> None:
+        bar = self._obs_progress
+        if bar is not None:
+            bar.setRange(0, max(1, total))
+            bar.setValue(done)
+            bar.setFormat(f"读取信号出现值 {done} / {total}")
+
+    def _on_observed_ready(self, updates) -> None:
+        bundle = self._bundle
+        if bundle is None:
+            return
+        alive = {id(r) for r in bundle.recordings}
+        changed = False
+        for rec, meta in updates:
+            if id(rec) not in alive:
+                continue
+            cur = next((m for m in rec.catalog if m.name == meta.name), None)
+            if cur is None:
+                continue
+            if not cur.observed_values:
+                rec.update_meta(meta)
+            changed = True
+        done = self._obs_running
+        self._obs_running = set()
+        if changed or done:
+            self._merged_metas = merge_signal_metas(bundle.recordings)
+        for name in done:
+            self._obs_pending.discard(name)
+            kind = self._pending_kind.pop(name, None)
+            if kind is not None:
+                self._apply_pending_kind_to_annotations(name, kind)
+        expanded = False
+        for name in done:
+            if name in self._discrete and name not in self._obs_pending:
+                expanded = self._expand_signal_rows(name) or expanded
+        if changed or expanded:
+            self._refresh_combo_items()
+
+    def _on_observed_finished(self) -> None:
+        bar = self._obs_progress
+        self._obs_progress = None
+        if bar is not None:
+            bar.hide()
+            bar.deleteLater()
+        self._obs_worker = None
+        if self._obs_running:
+            # worker 异常退出（未发出 succeeded）：释放占位，避免永久“正在读取”
+            failed = set(self._obs_running)
+            self._obs_running = set()
+            for name in failed:
+                self._obs_pending.discard(name)
+                self._pending_kind.pop(name, None)
+                self._discrete.discard(name)
+            self._rebuild_values_table()
+        if self._obs_wanted:
+            self._start_observed_worker()
 
     def _signal_meta(self, name: str):
         # 必须用跨文件合并后的目录：否则同名信号只会显示第一个文件出现过的值
@@ -627,6 +798,7 @@ class SignalPickerPanel(QWidget):
 
     def _refresh_value_roles(self) -> None:
         roles = self._signal_roles()
+        self._roles_cache = roles
         for r in range(self.values_table.rowCount()):
             sig = self.values_table.item(r, COL_SIGNAL)
             role = self.values_table.item(r, COL_ROLE)
@@ -670,7 +842,8 @@ class SignalPickerPanel(QWidget):
         name = combo.currentData() if combo is not None else None
         if name:
             self._clear_signal_from_other_roles(channel, name, keep=combo)
-        self._refresh_value_roles()
+        # 三种角色信号不再出现在「其他信号」列表中
+        self._refresh_combo_items()
 
     def _on_state_combo_changed(self, channel: str, combo=None) -> None:
         if self._updating:
@@ -678,7 +851,7 @@ class SignalPickerPanel(QWidget):
         name = combo.currentData() if combo is not None else None
         if name:
             self._clear_signal_from_other_roles(channel, name, keep=combo)
-        self._refresh_value_roles()
+        self._refresh_combo_items()
 
     def _on_other_list_item_changed(self, channel: str, lst, item) -> None:
         if self._updating:
@@ -729,12 +902,12 @@ class SignalPickerPanel(QWidget):
                     lst.blockSignals(False)
 
     def _auto_include_labelled_others(self) -> None:
-        """填了含义的连续量信号自动归入各通道「其他信号」（不占档位/状态角色）。
+        """填了含义的单行信号自动归入各通道「其他信号」（不占档位/状态角色）。
 
-        连续量信号只有一行「（连续值）」，用户填的「含义」就是它进入输出表的
+        未选档位/阶段的信号只有一行占位，用户填的「含义」就是它进入输出表的
         显示名。以前填了含义但忘记勾「其他信号」时，它不会出现在任何输出列
         （如电机扭矩缺少起始值/结束值两列）；这里把已填含义且未占其他角色的
-        连续量信号自动勾进「其他信号」。
+        单行信号自动勾进「其他信号」。
         """
         labels = self.build_signal_labels()
         if not labels or not self._other_lists:
@@ -777,25 +950,76 @@ class SignalPickerPanel(QWidget):
             return
         self._auto_include_labelled_others()
 
-    def _rebuild_values_table(self) -> None:
-        self._read_annotations()
+    def _fill_value_row(self, r: int, name: str, value: Value | None,
+                        roles: dict[str, str], *, loading: bool = False) -> None:
+        """在表格第 r 行绘制一个值行（出现值行或未展开单行占位）。"""
+        with wheel_guard_paused():
+            self._fill_value_row_unlocked(r, name, value, roles, loading=loading)
+
+    def _fill_value_row_unlocked(self, r: int, name: str, value: Value | None,
+                                 roles: dict[str, str], *, loading: bool = False) -> None:
+        sig_item = QTableWidgetItem(name)
+        sig_item.setFlags(sig_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.values_table.setItem(r, COL_SIGNAL, sig_item)
+        role_item = QTableWidgetItem(roles.get(name, "—"))
+        role_item.setFlags(role_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.values_table.setItem(r, COL_ROLE, role_item)
+        if value is None:
+            hint = QTableWidgetItem(_LOADING_HINT if loading else _CONTINUOUS_HINT)
+            hint.setFlags(hint.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.values_table.setItem(r, COL_VALUE, hint)
+            code_item = QTableWidgetItem("—")
+            code_item.setFlags(code_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.values_table.setItem(r, COL_CODE, code_item)
+        else:
+            val_item = QTableWidgetItem(format_value(value))
+            val_item.setFlags(val_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            val_item.setData(Qt.ItemDataRole.UserRole, value)
+            self.values_table.setItem(r, COL_VALUE, val_item)
+            code_item = QTableWidgetItem(self._code_of(name, value))
+            code_item.setFlags(code_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.values_table.setItem(r, COL_CODE, code_item)
+        combo = QComboBox()
+        for text, data in KIND_CHOICES:
+            combo.addItem(text, data)
+        combo.setProperty("signal", name)
+        if value is None and not loading:
+            # 单行占位默认“其他”：不读值、不产生未标注预检噪音，含义可自由填写
+            idx = next(
+                (i for i in range(combo.count())
+                 if combo.itemData(i) == (KIND_IGNORE, False)), 0
+            )
+            combo.setCurrentIndex(idx)
+        combo.setProperty("row", r)
+        combo.currentIndexChanged.connect(self._on_kind_combo_changed)
+        self.values_table.setCellWidget(r, COL_KIND, combo)
+        for c in (COL_LABEL, COL_ORDINAL, COL_AXIS):
+            self.values_table.setItem(r, c, QTableWidgetItem(""))
+
+    def _rebuild_values_table(self, *, read_annotations: bool = True) -> None:
+        if read_annotations:
+            self._read_annotations()
         self.values_table.setRowCount(0)
         if self._bundle is None:
             return
         checked = self.checked_names()
         roles = self._signal_roles()
-        rows: list[tuple[str, Value, int]] = []
+        rows: list[tuple[str, Value | None, int, bool]] = []
         for name in checked:
             meta = self._signal_meta(name)
             if meta is None:
                 continue
             if name not in self._discrete:
-                rows.append((name, None, -1))  # 连续量：只一行
+                # 未选档位/阶段：不读信号值，只列一行占位填含义
+                rows.append((name, None, -1, False))
+                continue
+            if name in self._obs_pending or not meta.observed_values:
+                rows.append((name, None, -1, name in self._obs_pending))
                 continue
             counts = {value_key(v): n for v, n in meta.value_counts}
             for v in meta.observed_values:
                 nv = norm_value(v)
-                rows.append((name, nv, counts.get(value_key(nv), 0)))
+                rows.append((name, nv, counts.get(value_key(nv), 0), False))
 
         progress = QProgressBar(self)
         progress.setRange(0, max(1, len(rows)))
@@ -806,35 +1030,8 @@ class SignalPickerPanel(QWidget):
 
         self.values_table.setUpdatesEnabled(False)
         self.values_table.setRowCount(len(rows))
-        for r, (name, value, _count) in enumerate(rows):
-            sig_item = QTableWidgetItem(name)
-            sig_item.setFlags(sig_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.values_table.setItem(r, COL_SIGNAL, sig_item)
-            role_item = QTableWidgetItem(roles.get(name, "—"))
-            role_item.setFlags(role_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.values_table.setItem(r, COL_ROLE, role_item)
-            if value is None:
-                hint = QTableWidgetItem(_CONTINUOUS_HINT)
-                hint.setFlags(hint.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.values_table.setItem(r, COL_VALUE, hint)
-                code_item = QTableWidgetItem("—")
-                code_item.setFlags(code_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.values_table.setItem(r, COL_CODE, code_item)
-            else:
-                val_item = QTableWidgetItem(format_value(value))
-                val_item.setFlags(val_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                val_item.setData(Qt.ItemDataRole.UserRole, value)
-                self.values_table.setItem(r, COL_VALUE, val_item)
-                code_item = QTableWidgetItem(self._code_of(name, value))
-                code_item.setFlags(code_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.values_table.setItem(r, COL_CODE, code_item)
-            combo = QComboBox()
-            for text, data in KIND_CHOICES:
-                combo.addItem(text, data)
-            combo.currentIndexChanged.connect(lambda _i, rw=r: self._on_kind_changed(rw))
-            self.values_table.setCellWidget(r, COL_KIND, combo)
-            for c in (COL_LABEL, COL_ORDINAL, COL_AXIS):
-                self.values_table.setItem(r, c, QTableWidgetItem(""))
+        for r, (name, value, _count, loading) in enumerate(rows):
+            self._fill_value_row(r, name, value, roles, loading=loading)
             if len(rows) > 500 and r % 100 == 0:
                 progress.setValue(r)
                 QApplication.processEvents()
@@ -878,28 +1075,64 @@ class SignalPickerPanel(QWidget):
         item.setText(text)
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
 
-    def _apply_column_applicability(self) -> None:
-        """按语义类型设列可用性。"""
-        for r in range(self.values_table.rowCount()):
-            kind = self._effective_kind(r)
-            continuous = self._values_table_row_continuous(r)
+    def _apply_column_applicability(self, rows=None) -> None:
+        """按语义类型设列可用性（可只刷新指定行，交互时不遍历整张表）。"""
+        with wheel_guard_paused():
+            self._apply_column_applicability_unlocked(rows=rows)
 
-            # 语义类型：连续量固定为「其他」不可改
-            kind_combo = self.values_table.cellWidget(r, COL_KIND)
-            if continuous and kind_combo is not None:
-                kind_combo.blockSignals(True)
-                kind_combo.setCurrentIndex(
-                    next((i for i in range(kind_combo.count())
-                          if kind_combo.itemData(i) == (KIND_IGNORE, False)), 0)
-                )
-                kind_combo.setEnabled(False)
-                kind_combo.blockSignals(False)
+    def _apply_column_applicability_unlocked(self, rows=None) -> None:
+        row_iter = range(self.values_table.rowCount()) if rows is None else rows
+        for r in row_iter:
+            if r < 0 or r >= self.values_table.rowCount():
+                continue
+            if self._values_table_row_loading(r):
+                combo = self.values_table.cellWidget(r, COL_KIND)
+                sig_item = self.values_table.item(r, COL_SIGNAL)
+                sig = sig_item.text() if sig_item is not None else ""
+                want = self._pending_kind.get(sig)
+                if combo is not None:
+                    if want:
+                        idx = next(
+                            (i for i in range(combo.count())
+                             if isinstance(combo.itemData(i), tuple)
+                             and combo.itemData(i)[0] == want), -1
+                        )
+                        if idx >= 0:
+                            combo.blockSignals(True)
+                            combo.setCurrentIndex(idx)
+                            combo.blockSignals(False)
+                    combo.setEnabled(False)
+                self._clear_cell(r, COL_LABEL, "/")
+                self._clear_cell(r, COL_ORDINAL, "/")
+                self._clear_cell(r, COL_AXIS, "/")
+                continue
+
+            kind = self._effective_kind(r)
+            if self._values_table_row_continuous(r):
+                # 单行信号：语义类型可选；选「档位/阶段」会触发读取出现值并展开。
+                # 其他/未标注不读值，含义自由填写（如“温度”）。
+                kind_combo = self.values_table.cellWidget(r, COL_KIND)
+                if kind_combo is not None:
+                    kind_combo.setEnabled(True)
+                w = self.values_table.cellWidget(r, COL_LABEL)
+                if isinstance(w, QComboBox):
+                    self.values_table.removeCellWidget(r, COL_LABEL)
+                item = self.values_table.item(r, COL_LABEL)
+                if item is None:
+                    item = QTableWidgetItem("")
+                    self.values_table.setItem(r, COL_LABEL, item)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+                if item.text() == "/":
+                    item.setText("")
+                self._clear_cell(r, COL_ORDINAL, "/")
+                self._clear_cell(r, COL_AXIS, "/")
+                continue
 
             # ---- 含义列 ----
-            # 档位：固定 /；阶段：6 选 1 下拉；其他/连续量：自由填写
+            # 档位：固定 /；阶段：6 选 1 下拉；其他：自由填写
             if kind in (KIND_GEAR, KIND_UNLABELLED):
                 self._clear_cell(r, COL_LABEL, "/")
-            elif kind == KIND_PHASE and not continuous:
+            elif kind == KIND_PHASE:
                 if not isinstance(self.values_table.cellWidget(r, COL_LABEL), QComboBox):
                     combo = QComboBox()
                     for lab in PHASE_LABELS:
@@ -929,13 +1162,13 @@ class SignalPickerPanel(QWidget):
                     item.setText("")
 
             # ---- 档序号：仅档位 → 下拉 -1~8；否则 / ----
-            if kind == KIND_GEAR and not continuous:
+            if kind == KIND_GEAR:
                 self._ensure_ordinal_combo(r)
             else:
                 self._clear_cell(r, COL_ORDINAL, "/")
 
             # ---- 轴：仅阶段 且 表头轴开关=有 → 2轴/4轴 下拉；否则 / ----
-            if kind == KIND_PHASE and self._axis_enabled and not continuous:
+            if kind == KIND_PHASE and self._axis_enabled:
                 if not isinstance(self.values_table.cellWidget(r, COL_AXIS), QComboBox):
                     axis_item = self.values_table.item(r, COL_AXIS)
                     if axis_item is not None:
@@ -982,8 +1215,30 @@ class SignalPickerPanel(QWidget):
         self._axis_enabled = bool(self.axis_header_combo.currentData())
         self._apply_column_applicability()
 
+    def _on_kind_combo_changed(self, *_args) -> None:
+        """语义类型下拉变化 → 定位所在行后走统一处理。"""
+        combo = self.sender()
+        if not isinstance(combo, QComboBox):
+            return
+        row = combo.property("row")
+        if not isinstance(row, int) or not (
+            0 <= row < self.values_table.rowCount()
+            and self.values_table.cellWidget(row, COL_KIND) is combo
+        ):
+            row = -1
+            for r in range(self.values_table.rowCount()):
+                if self.values_table.cellWidget(r, COL_KIND) is combo:
+                    row = r
+                    break
+        if row >= 0:
+            self._on_kind_changed(row)
+
     def _on_kind_changed(self, row: int) -> None:
-        """改一个值的语义类型 → 同信号名所有值统一。"""
+        """改一个值的语义类型 → 同信号所有值统一；选档位/阶段才读取出现值。"""
+        if self._updating or row < 0 or row >= self.values_table.rowCount():
+            return
+        if self._values_table_row_loading(row):
+            return
         combo = self.values_table.cellWidget(row, COL_KIND)
         data = combo.currentData() if combo is not None else None
         if not isinstance(data, tuple):
@@ -992,18 +1247,21 @@ class SignalPickerPanel(QWidget):
         if sig_item is None:
             return
         sig = sig_item.text()
+        kind = data[0]
+        if self._values_table_row_continuous(row) and kind in (KIND_GEAR, KIND_PHASE):
+            # 单行信号选了档位/阶段 → 才去读取出现值并展开
+            self._on_placeholder_kind_changed(sig, kind, row)
+            return
         # 切换语义后旧的含义/档序号/轴一律作废，避免把旧标签带进新类型
-        for key, ann in list(self._annotations.items()):
+        for key, ann in self._annotations.items():
             if key[0] == sig:
                 ann["label"] = ""
                 ann["axis"] = ""
                 ann["ordinal"] = None
+        rows = self._signal_row_indices(sig)
         self._updating = True
         try:
-            for r in range(self.values_table.rowCount()):
-                it = self.values_table.item(r, COL_SIGNAL)
-                if it is None or it.text() != sig:
-                    continue
+            for r in rows:
                 other = self.values_table.cellWidget(r, COL_KIND)
                 if other is None:
                     continue
@@ -1011,10 +1269,12 @@ class SignalPickerPanel(QWidget):
                     (i for i in range(other.count()) if other.itemData(i) == data), -1
                 )
                 if idx >= 0 and other.currentIndex() != idx:
+                    other.blockSignals(True)
                     other.setCurrentIndex(idx)
+                    other.blockSignals(False)
         finally:
             self._updating = False
-        self._apply_column_applicability()
+        self._apply_column_applicability(rows=rows)
 
     def _read_annotations(self) -> None:
         for r in range(self.values_table.rowCount()):
@@ -1080,6 +1340,8 @@ class SignalPickerPanel(QWidget):
         raw = val.data(Qt.ItemDataRole.UserRole)
         if raw is None:
             txt = val.text()
+            if txt == _LOADING_HINT:
+                return None
             if txt == _CONTINUOUS_HINT:
                 return (sig.text(), ("s", _CONTINUOUS_HINT))
             try:
@@ -1088,8 +1350,11 @@ class SignalPickerPanel(QWidget):
                 raw = txt
         return (sig.text(), value_key(raw))
 
-    def _apply_annotations_to_table(self) -> None:
-        for r in range(self.values_table.rowCount()):
+    def _apply_annotations_to_table(self, rows=None) -> None:
+        row_iter = range(self.values_table.rowCount()) if rows is None else rows
+        for r in row_iter:
+            if r < 0 or r >= self.values_table.rowCount():
+                continue
             key = self._row_key(r)
             if key is None or key not in self._annotations:
                 continue
@@ -1167,40 +1432,16 @@ class SignalPickerPanel(QWidget):
             out.append(f"{no_phase_label} 个阶段值还没选含义，不会参与事件判定")
         return out
 
-    def phase_labels(self) -> list[str]:
-        """出现值目录里标为「阶段」的含义（去重，按出现顺序）。"""
-        self._read_annotations()
-        out: list[str] = []
-        for (_sig, _key), a in self._annotations.items():
-            if a.get("kind") == KIND_PHASE and a.get("label"):
-                if a["label"] not in out:
-                    out.append(a["label"])
-        return out
-
-    def signal_phase_labels(self, signal: str) -> list[str]:
-        """某信号在出现值目录里已标注的阶段含义（去重，按目录顺序）。"""
-        self._read_annotations()
-        out: list[str] = []
-        for (sig, _key), a in self._annotations.items():
-            if sig == signal and a.get("kind") == KIND_PHASE and a.get("label"):
-                if a["label"] not in out:
-                    out.append(a["label"])
-        return out
-
     def is_continuous_signal(self, signal: str) -> bool:
-        """信号是否按连续量处理（默认连续，用户在值类型列改成离散才为 False）。"""
+        """信号是否仍按整段处理（未选档位/阶段、未展开出现值时为 True）。"""
         return signal not in self._discrete
 
     def discrete_signals(self) -> list[str]:
-        """用户声明为「离散」的信号名列表（供配置保存/引擎决定输出列）。"""
+        """已展开出现值的信号名列表（配置字段沿用 discrete_signals 以兼容引擎输出列）。"""
         return sorted(self._discrete)
 
-    def continuous_label(self, signal: str) -> str:
-        """连续量信号在「含义」列填的文本（如 温度）；不可在下拉里改。"""
-        return self.build_signal_labels().get(signal, "")
-
     def build_signal_labels(self) -> dict[str, str]:
-        """连续量信号的含义（如 温度）：signal → label。"""
+        """未展开单行信号的含义（如 温度）：signal → label。"""
         self._read_annotations()
         out: dict[str, str] = {}
         for r in range(self.values_table.rowCount()):
@@ -1277,11 +1518,7 @@ class SignalPickerPanel(QWidget):
                 item.setCheckState(
                     0, Qt.CheckState.Checked if name in wanted else Qt.CheckState.Unchecked
                 )
-                combo = self.tree.itemWidget(item, TREE_CONT_COL)
-                if isinstance(combo, QComboBox):
-                    combo.blockSignals(True)
-                    combo.setCurrentIndex(1 if name in self._discrete else 0)
-                    combo.blockSignals(False)
+                self._tree_items[name] = item
         finally:
             self._updating = False
 
@@ -1305,7 +1542,7 @@ class SignalPickerPanel(QWidget):
         # 每通道角色互斥；连续量已填含义的自动归入「其他信号」
         self._normalize_role_conflicts()
         self._auto_include_labelled_others()
-        self._refresh_value_roles()
+        self._refresh_combo_items()
 
     def add_channel(self, name: str | None = None) -> None:
         ch = ChannelConfig(name or f"通道{len(self._channels) + 1}")
@@ -1379,6 +1616,25 @@ class SignalPickerPanel(QWidget):
     def other_list(self, channel: str) -> QListWidget:
         return self._other_lists[channel]
 
+    def _role_signals_of(self, channel: str) -> set[str]:
+        """该通道已占「当前档/目标档/换挡状态」角色的信号名集合。"""
+        used: set[str] = set()
+        for role in ("current_gear_signal", "target_gear_signal"):
+            combo = self._combos.get((channel, role))
+            if combo is not None:
+                cur = (
+                    combo.currentData() if combo.count()
+                    else combo.property("saved_value")
+                )
+                if cur:
+                    used.add(str(cur))
+        state = self._state_combos.get(channel)
+        if state is not None:
+            cur = state.currentData() if state.count() else state.property("saved_value")
+            if cur:
+                used.add(str(cur))
+        return used
+
     def _refresh_combo_items(self) -> None:
         names = self.checked_names()
         for combo in self._combos.values():
@@ -1407,7 +1663,9 @@ class SignalPickerPanel(QWidget):
             idx = combo.findData(current) if current else -1
             combo.setCurrentIndex(idx if idx >= 0 else 0)
             combo.blockSignals(False)
-        for lst in self._other_lists.values():
+        for ch_name, lst in self._other_lists.items():
+            # 已选为当前档/目标档/换挡状态的信号不再出现在「其他信号」中
+            blocked = self._role_signals_of(ch_name)
             old = {
                 lst.item(i).text()
                 for i in range(lst.count())
@@ -1415,9 +1673,12 @@ class SignalPickerPanel(QWidget):
             }
             if lst.count() == 0:  # 刚由 set_channels 重建：使用配置里保存的其他信号
                 old |= set(lst.property("saved_values") or [])
+            old -= blocked
             lst.blockSignals(True)
             lst.clear()
             for n in names:
+                if n in blocked:
+                    continue
                 it = QListWidgetItem(n)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 it.setCheckState(Qt.CheckState.Checked if n in old else Qt.CheckState.Unchecked)

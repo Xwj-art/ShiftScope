@@ -14,7 +14,17 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from .data import Column, Event, ShiftType, fmt_ms, js_round1, short_gear
+from .data import (
+    TOTAL_KEY,
+    TOTAL_LABEL,
+    Column,
+    Event,
+    ShiftType,
+    event_value,
+    fmt_ms,
+    js_round1,
+    short_gear,
+)
 from .theme import colors, UPPER_COLOR, LOWER_COLOR
 
 GRID_LEFT, GRID_RIGHT, GRID_TOP, GRID_BOTTOM = 68, 24, 64, 46
@@ -85,6 +95,9 @@ class ScatterPlot(QWidget):
         self._sel_hline: str | None = None
         self._mouse_pos: QPointF | None = None
         self._tooltip: dict | None = None
+        # _plottable() 在 hover / paint / 命中检测中高频调用，缓存筛选结果避免
+        # 每次鼠标移动都重建列表（O(N_events × N_columns)）。
+        self._plottable_cache: list[Event] = []
 
     # ---------- 数据入口 ----------
     def update_data(self, events, columns, shift_types, gear_colors):
@@ -92,6 +105,10 @@ class ScatterPlot(QWidget):
         self.columns = columns
         self.shift_types = shift_types
         self.gear_colors = gear_colors
+        self._plottable_cache = [
+            e for e in events
+            if any(event_value(e, c.key) is not None for c in columns)
+        ]
         self._recalc_range()
         self.x_range, self.y_range = self._base_x, self._base_y
         self.reset_hlines()
@@ -104,10 +121,13 @@ class ScatterPlot(QWidget):
         self.update()
 
     def _plottable(self) -> list[Event]:
-        return [
-            e for e in self.events
-            if any(e.values.get(c.key) is not None for c in self.columns)
-        ]
+        return self._plottable_cache
+
+    def _series_color(self, e: Event, col: Column) -> QColor:
+        """数据点颜色：总时间序列按换挡类型着色，其余时间列用列配色。"""
+        if col.key == TOTAL_KEY:
+            return QColor(self.gear_colors.get(e.gear, col.color))
+        return QColor(col.color)
 
     def _recalc_range(self):
         nos = [e.no for e in self.events]
@@ -123,7 +143,7 @@ class ScatterPlot(QWidget):
             self._base_x = (1.0, 2.0)
         vals = [
             v for e in self.events for c in self.columns
-            if (v := e.values.get(c.key)) is not None
+            if (v := event_value(e, c.key)) is not None
         ]
         if vals:
             ymin = max(0.0, math.floor(min(vals)))
@@ -144,10 +164,11 @@ class ScatterPlot(QWidget):
 
     # ---------- 坐标换算 ----------
     def plot_rect(self) -> QRectF:
+        top = GRID_TOP + self._legend_extra_top()
         return QRectF(
-            GRID_LEFT, GRID_TOP,
+            GRID_LEFT, top,
             max(1.0, self.width() - GRID_LEFT - GRID_RIGHT),
-            max(1.0, self.height() - GRID_TOP - GRID_BOTTOM),
+            max(1.0, self.height() - top - GRID_BOTTOM),
         )
 
     def x_to_px(self, v: float) -> float:
@@ -189,7 +210,7 @@ class ScatterPlot(QWidget):
             return "悬停查看数值"
         vals = []
         for c in self.columns:
-            v = e.values.get(c.key)
+            v = event_value(e, c.key)
             if v is not None:
                 vals.append(f"{c.label} {fmt_ms(v)}ms")
         parts = [f"已选 序号 {fmt_ms(e.no)}", e.gear]
@@ -240,7 +261,7 @@ class ScatterPlot(QWidget):
             if abs(px - p.x()) > 7:
                 continue
             for c in self.columns:
-                v = e.values.get(c.key)
+                v = event_value(e, c.key)
                 if v is None:
                     continue
                 d = math.hypot(px - p.x(), self.y_to_px(v) - p.y())
@@ -326,7 +347,9 @@ class ScatterPlot(QWidget):
             self._tooltip = tip
             self.update()
         r = self.plot_rect()
-        if r.left() <= p.x() <= r.right() and r.top() <= p.y() <= r.bottom():
+        # 没有可绘制数据时（未导入/未分析，或未勾选时间列/换挡类型），
+        # 画布只显示空态提示，不应按默认坐标范围发出悬停数值。
+        if self._plottable() and r.left() <= p.x() <= r.right() and r.top() <= p.y() <= r.bottom():
             self._emit_status(
                 f"悬停 序号 {self.px_to_x(p.x()):.1f} · 时间 {self.px_to_y(p.y()):.1f} ms"
             )
@@ -486,17 +509,21 @@ class ScatterPlot(QWidget):
         font = self._font(8, True)
         fm = QFontMetrics(font)
         for ci, col in enumerate(self.columns):
+            is_total = col.key == TOTAL_KEY
             color = QColor(col.color)
             label_on = show_label and ci == 0
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(color)
             for e in self.events:
-                v = e.values.get(col.key)
+                v = event_value(e, col.key)
                 if v is None:
                     continue
                 px, py = self.x_to_px(e.no), self.y_to_px(v)
                 if not (r.left() <= px <= r.right() and r.top() <= py <= r.bottom()):
                     continue
+                if is_total:
+                    # 总时间点按换挡类型配色，与卡片/下拉圆点颜色一致
+                    p.setBrush(self._series_color(e, col))
                 p.drawEllipse(QPointF(px, py), 4, 4)
                 if label_on:
                     txt = short_gear(e.gear)
@@ -513,24 +540,80 @@ class ScatterPlot(QWidget):
                     p.drawText(rect, txt)
                     p.setPen(Qt.PenStyle.NoPen)
 
+    def _legend_items(self) -> list[tuple[str, str]]:
+        """图例项：普通时间列一项；总时间按勾选的换挡类型各一项（类型配色）。"""
+        items: list[tuple[str, str]] = []
+        for col in self.columns:
+            if col.key == TOTAL_KEY:
+                tlist = [t for t in self.shift_types if getattr(t, "checked", True)]
+                if not tlist:
+                    tlist = list(self.shift_types)
+                if not tlist:
+                    items.append((col.color, col.label))
+                elif len(tlist) == 1:
+                    items.append((tlist[0].color or col.color, col.label))
+                else:
+                    for t in tlist:
+                        items.append((t.color or col.color, f"{TOTAL_LABEL}·{t.label}"))
+                continue
+            items.append((col.color, col.label))
+        return items
+
+    def _legend_layout(self) -> list[list[tuple[str, str, int]]]:
+        """按当前宽度把图例排成多行（每项 (颜色, 文案, 宽度)），带缓存。"""
+        items = self._legend_items()
+        if not items:
+            return []
+        key = (self.width(), tuple(items))
+        if getattr(self, "_legend_cache_key", None) == key:
+            return self._legend_cache_rows
+        fm = QFontMetrics(self._font(9))
+        gap, dot = 18, 9
+        max_w = max(120.0, self.width() - GRID_LEFT - 12.0)
+        rows: list[list[tuple[str, str, int]]] = []
+        cur: list[tuple[str, str, int]] = []
+        cur_w = 0.0
+        for color, label in items:
+            w = dot + 6 + fm.horizontalAdvance(label)
+            add = w if not cur else gap + w
+            if cur and cur_w + add > max_w:
+                rows.append(cur)
+                cur, cur_w = [], 0.0
+                add = w
+            cur.append((color, label, w))
+            cur_w += add
+        if cur:
+            rows.append(cur)
+        self._legend_cache_key = key
+        self._legend_cache_rows = rows
+        return rows
+
+    def _legend_extra_top(self) -> float:
+        """图例超过默认 3 行时把绘图区整体下移，避免图例被裁掉。"""
+        rows = self._legend_layout()
+        return max(0, len(rows) - 3) * 18.0
+
     def _draw_legend(self, p: QPainter):
-        if not self.columns:
+        rows = self._legend_layout()
+        if not rows:
             return
         th = colors()
         font = self._font(9)
-        fm = QFontMetrics(font)
         gap, dot = 18, 9
-        widths = [dot + 6 + fm.horizontalAdvance(col.label) for col in self.columns]
-        total = sum(widths) + gap * (len(widths) - 1)
-        x = max(GRID_LEFT, (self.width() - total) / 2)
         p.setFont(font)
-        for col, w in zip(self.columns, widths):
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(col.color))
-            p.drawEllipse(QPointF(x + dot / 2, 18), dot / 2, dot / 2)
-            p.setPen(QColor(th["text"]))
-            p.drawText(QPointF(x + dot + 6, 22), col.label)
-            x += w + gap
+        for ri, row in enumerate(rows):
+            base_y = 22 + ri * 18
+            if base_y > self.height():
+                break
+            total = sum(w for _, _, w in row) + gap * (len(row) - 1)
+            x = max(GRID_LEFT, (self.width() - total) / 2)
+            for color, label, w in row:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(color))
+                p.drawEllipse(QPointF(x + dot / 2, base_y - 4), dot / 2, dot / 2)
+                p.setPen(QColor(th["text"]))
+                p.drawText(QPointF(x + dot + 6, base_y), label)
+                x += w + gap
 
     def _draw_hlines(self, p: QPainter, r: QRectF):
         theme = colors()
@@ -590,13 +673,13 @@ class ScatterPlot(QWidget):
             p.setPen(QColor(theme["accent_fg"]))
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, txt)
             for col in self.columns:
-                v = e.values.get(col.key)
+                v = event_value(e, col.key)
                 if v is None:
                     continue
                 py = self.y_to_px(v)
                 if r.top() - 1 <= py <= r.bottom() + 1:
                     p.setPen(QPen(QColor(theme["bg"]), 2))
-                    p.setBrush(QColor(col.color))
+                    p.setBrush(self._series_color(e, col))
                     p.drawEllipse(QPointF(px, py), 4.5, 4.5)
 
     def _draw_readout(self, p: QPainter):
@@ -611,8 +694,9 @@ class ScatterPlot(QWidget):
         header = f"序号 {fmt_ms(e.no)}" + (f" · {e.axle}" if e.axle else "") + f" · {e.gear}"
         rows = []
         for col in self.columns:
-            v = e.values.get(col.key)
-            rows.append((col.color, col.label, "—" if v is None else f"{fmt_ms(v)} ms"))
+            v = event_value(e, col.key)
+            rows.append((self._series_color(e, col).name(), col.label,
+                         "—" if v is None else f"{fmt_ms(v)} ms"))
         max_w = max([fm.horizontalAdvance(header)] + [
             fm.horizontalAdvance(label) + fm.horizontalAdvance(val) + 34 for _, label, val in rows
         ])

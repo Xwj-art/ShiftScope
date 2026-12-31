@@ -270,8 +270,8 @@ def test_split_event_when_two_phase_groups():
     assert (out[1].t0, out[1].t1) == (1.4, 1.7)
 
 
-def test_no_phase_event_is_not_a_shift():
-    """配置状态信号却没有任何阶段段：只是目标档请求变化，不是换挡事件。"""
+def test_target_change_without_gear_change_is_not_a_shift():
+    """只有目标档请求变化、当前档位没变（取消/未到位）：不产生换挡事件，记 TARGET_ONLY_CHANGE。"""
     from shiftscope.engine import DefaultEngine
 
     t = np.arange(0.0, 2.0, 0.1)
@@ -299,7 +299,7 @@ def test_no_phase_event_is_not_a_shift():
     )
     result = DefaultEngine().analyze(DataBundle([rec]), cfg)
     assert result.events == []
-    assert any(i.code == "NO_PHASE_EVENT" for i in result.issues)
+    assert any(i.code == "TARGET_ONLY_CHANGE" for i in result.issues)
 
 
 def test_relative_time_allows_zero_and_negative_origins():

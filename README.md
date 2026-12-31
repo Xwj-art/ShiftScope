@@ -16,7 +16,7 @@
 ## 一、当前状态（2026-12-23）
 
 - 源码已整理到本仓库；项目名统一为 **ShiftScope**（Python 包名/导入名保持 `shiftscope`）。
-- 回归：`87 passed`（已编译 C 扩展且本地数据齐全时）。未编译 C 扩展时 ASC 大文件对照测试会自动 skip。
+- 回归：全量 pytest 通过（已编译 Rust 原生扩展且本地数据齐全时）。未编译扩展时原生相关测试会自动 skip。
 - 真实测试数据已归入 `tests/data/`，见 [tests/data/README.md](tests/data/README.md)。
 - Windows 打包：2026-12-21 曾构建过 `ShiftScope-Windows-x64.zip`（onedir，1121 个文件，
   `ShiftScope.exe` 约 12.6MB，未入库）。该包早于 12-22/23 的性能与功能改动；
@@ -52,8 +52,9 @@ pip install -r requirements.txt
 # 首次克隆：解压两个大测试数据（ASC 大文件、MDF3）
 python scripts/unpack_test_data.py
 
-# 可选：编译 BLF/ASC C 解析扩展（不编译会用纯 Python 回退，结果一致但更慢）
-python build_blf_ext.py
+# 可选：编译 Rust 原生扩展（BLF/ASC 帧扫描/索引/单遍批量读帧 + CAN 信号批量解码；需 Rust 工具链，
+# 不编译会自动回退纯 Python，结果一致但更慢）
+python build_native.py
 
 # 启动图形界面
 python run_app.py
@@ -72,8 +73,8 @@ python run_dat_e2e.py     # 产物写到根目录 40d_dat_result.xlsx
 ```text
 .
 ├── src/shiftscope/          # 应用代码
-│   ├── core/                # 冻结契约：数据模型、EngineConfig、ValueDef、异常/Protocol
-│   ├── ingest/              # 数据接入：BLF/ASC/MDF/CSV/ASCI、去重、缓存、C 扩展
+│   ├── core/                # 冻结契约：数据模型、EngineConfig、ValueDef、异常/进度回调类型
+│   ├── ingest/              # 数据接入：BLF/ASC/MDF/CSV/ASCI、去重、缓存、Rust 扩展接口
 │   ├── engine/              # 单一算法链：RLE 分段、语义标注、事件组装、统计表
 │   ├── report/              # 输出 xlsx（分段统计 / 换挡事件 / 校验问题）
 │   ├── viz/                 # 可视化面板（散点图、总时间统计）
@@ -91,7 +92,8 @@ python run_dat_e2e.py     # 产物写到根目录 40d_dat_result.xlsx
 ├── simulate_user_test.py / simulate_loop_test.py   # 用户流程/加载环路模拟
 ├── build_windows.bat        # Windows 一键打包脚本
 ├── ShiftScope.spec / ShiftScope_onefile.spec       # PyInstaller（onedir / onefile）
-├── build_blf_ext.py         # 编译可选 C 扩展
+├── native/                  # Rust crate（PyO3）：BLF/ASC 帧扫描 + CAN 信号批量解码
+├── build_native.py          # 编译 Rust 原生扩展并复制到 ingest/_shiftscope_native.pyd
 ├── 40D.json / ly_35D.json   # 已保存的配置样例
 ├── 用户测试_*_换挡统计.xlsx  # 真实数据期望结果（断言基准）
 ├── 40d_dat_result.xlsx / shiftscope_result.xlsx    # 参考导出产物
@@ -107,7 +109,7 @@ python run_dat_e2e.py     # 产物写到根目录 40d_dat_result.xlsx
 
 ```text
 原始文件 (BLF / ASC / MDF / CSV / ASCI)
-  → 格式识别与帧解析（BLF/ASC 有可选 C 快速路径）
+  → 格式识别与帧解析（BLF/ASC 有可选 Rust 原生快速路径）
   → (fid, data) 去重 → cantools 逐唯一帧解码 → 信号序列
   → sort_and_dedupe（时间严格递增、同时刻保留最后值）
   → SignalSeries / catalog（含每个信号的“出现值”）
@@ -134,8 +136,8 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-当前基线：**84 passed**（本机已编译 C 扩展、测试数据已解压）。
-没有 C 扩展时 ASC 大文件逐帧对照测试会 skip，其余测试仍可运行。
+当前基线：**221 passed**（本机已编译 Rust 原生扩展、测试数据已解压）。
+没有原生扩展时原生相关测试会 skip，其余测试仍可运行。
 
 真实数据位置与压缩策略见 [tests/data/README.md](tests/data/README.md)。
 测试/脚本请统一通过 `tests/_data.py` 的 `DATA_ROOT` / `data_path()` 取路径，
@@ -145,6 +147,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q
   缓存失效、数值范围异常、事件首末值、连续量判定等。
 - `tests/test_core_contract.py`：值语义、RLE、事件模型、阈值等契约测试。
 - `tests/test_app_smoke.py`：PySide6 界面离屏冒烟与交互测试。
+- `tests/test_viz_total_and_ui_scale.py`：总时间散点、统计卡片条限高横滚、跨机缩放系数、`Recording.get_many` 逐值一致。
 - `tests/_data.py` + `scripts/unpack_test_data.py`：大文件按需解压。
 
 大文件为什么是 `.gz`：GitHub 单文件硬上限 100MB。ND02513 ASC 原始 166MB，
@@ -160,7 +163,7 @@ MSCFGSEQ `.dat` 原始 62MB，均以 gzip 入库；解压后回到原文件名�
   - `workflow_dispatch` 手动触发、推 main 分支、推 `v*` tag 都会构建；
   - 产物：`dist/ShiftScope.exe`（onefile，artifact `ShiftScope-windows-onefile`）
     和 `dist/ShiftScope/`（onedir，artifact `ShiftScope-windows-onedir`）；
-  - 构建前会尝试编译 C 扩展（失败不阻塞，运行时会回退）。
+  - 构建前会尝试编译 Rust 原生扩展（失败不阻塞，运行时会回退）。
 - **本地 Windows**：双击 `build_windows.bat`（默认 onedir；`build_windows.bat onefile` 单 exe）。
   PyInstaller 不能跨平台打包，必须在 Windows 上执行。
 - 现有本机旧包：`~/Desktop/ShiftScope-Windows-x64.zip`（2026-12-21，未入库）。

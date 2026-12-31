@@ -25,9 +25,12 @@ hiddenimports += collect_submodules("asammdf")
 hiddenimports += ["asammdf", "asammdf.blocks", "asammdf.mdf"]
 hiddenimports += ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets"]
 hiddenimports += ["pandas", "numpy", "openpyxl", "openpyxl.styles", "openpyxl.utils"]
-# 可选 BLF C 扩展：若本机已编译 .pyd，PyInstaller 会作为二进制收集；
-# 未编译时该 hiddenimport 会被安全忽略，运行时回退 numpy 实现。
-hiddenimports += ["shiftscope.ingest._blf_fast_c", "shiftscope.ingest._asc_fast_c"]
+# PyArrow is the only CSV/ASCI parser (required at runtime); lazily imported.
+hiddenimports += ["pyarrow", "pyarrow.csv", "pyarrow.compute", "pyarrow.lib"]
+# Rust 原生扩展（BLF/ASC 帧扫描 + CAN 信号批量解码）：
+# 若 src/shiftscope/ingest/_shiftscope_native.pyd 存在则由 PyInstaller 作为
+# 二进制收集；不存在时该 hiddenimport 被忽略，运行时自动回退纯 Python 实现。
+hiddenimports += ["shiftscope.ingest._shiftscope_native"]
 
 excludes = [
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",

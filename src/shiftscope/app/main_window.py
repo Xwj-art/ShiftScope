@@ -7,17 +7,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -29,6 +30,9 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -39,11 +43,50 @@ from PySide6.QtWidgets import (
 from shiftscope.core import AnalysisResult, EngineConfig, ShiftScopeError, StatTable
 from shiftscope.viz import VizPanel
 
+_CURVES_ENTRY_ROLE = Qt.ItemDataRole.UserRole + 101
+
+
+class _CurvesEntryDelegate(QStyledItemDelegate):
+    """蓝色「信号曲线」入口的专属绘制器。
+
+    QSS 的 QListWidget::item 规则会覆盖 QListWidgetItem.setBackground/setForeground，
+    因此用 delegate 保证入口在普通/选中/悬停态下都保持蓝底白字。
+    """
+
+    def paint(self, painter, option, index) -> None:
+        if index.data(_CURVES_ENTRY_ROLE) != "curves":
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        bg = "#0D47A1" if selected else ("#1976D2" if hovered else "#1565C0")
+        painter.save()
+        painter.fillRect(opt.rect, QColor(bg))
+        line = QColor("#0D47A1").darker(115)
+        pen = painter.pen()
+        pen.setColor(line)
+        painter.setPen(pen)
+        painter.drawLine(opt.rect.left(), opt.rect.bottom(), opt.rect.right(), opt.rect.bottom())
+        from PySide6.QtWidgets import QApplication
+
+        font = QFont(QApplication.font())
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#FFFFFF"))
+        fm = QFontMetrics(font)
+        ty = opt.rect.top() + max(0, (opt.rect.height() - fm.height()) // 2) + fm.ascent()
+        painter.drawText(opt.rect.left() + 8, ty, opt.text)
+        painter.restore()
+
+from .signal_curves_window import SignalCurvesWindow
 from .signal_picker import SignalPickerPanel
 from .wheel_guard import install_wheel_guard
 from .workers import AnalyzeWorker, ExportWorker, LoadWorker
 
 WINDOW_TITLE = "ShiftScope 换挡统计"
+LOG = logging.getLogger(__name__)
 
 # 阈值区（属性名, 中文标签, 小数位, 说明）
 # 界面只显示通俗中文名；英文变量名放到 tooltip，供需要对照配置键的用户查看。
@@ -119,6 +162,8 @@ class MainWindow(QMainWindow):
         self._load_worker: LoadWorker | None = None
         self._analyze_worker: AnalyzeWorker | None = None
         self._export_worker: ExportWorker | None = None
+        self.curves_window: SignalCurvesWindow | None = None
+        self._last_step_row = 0
 
         central = QWidget(self)
         layout = QHBoxLayout(central)
@@ -130,6 +175,13 @@ class MainWindow(QMainWindow):
             "① 打开数据文件", "② 信号与值标注", "③ 参数设置",
             "④ 运行与预览", "⑤ 可视化",
         ])
+        # 独立功能入口：蓝色标记，不编入 ①~⑤ 主流程序号
+        curves_item = QListWidgetItem("信号曲线", self._steps)
+        curves_item.setForeground(QColor("#FFFFFF"))
+        curves_item.setBackground(QColor("#1565C0"))
+        curves_item.setData(_CURVES_ENTRY_ROLE, "curves")
+        curves_item.setToolTip("独立窗口查看信号曲线（不属于 ①~⑤ 主流程）")
+        self._steps.setItemDelegate(_CurvesEntryDelegate(self._steps))
         self._steps.setFixedWidth(170)
         self._steps.setSpacing(0)
         self._steps.setStyleSheet(
@@ -151,10 +203,59 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._build_page_viz())
         layout.addWidget(self._stack, 1)
 
-        self._steps.currentRowChanged.connect(self._stack.setCurrentIndex)
+        self._steps.currentRowChanged.connect(self._on_step_changed)
         self._steps.setCurrentRow(0)
         self.setCentralWidget(central)
         self.statusBar().showMessage("就绪")
+
+    @property
+    def _curves_step_row(self) -> int:
+        return self._steps.count() - 1
+
+    def _on_step_changed(self, row: int) -> None:
+        """点击蓝色「信号曲线」开独立窗口，不改变主窗口当前步骤页。"""
+        if row == self._curves_step_row:
+            self.open_signal_curves_window()
+            self._steps.blockSignals(True)
+            try:
+                self._steps.setCurrentRow(self._last_step_row)
+            finally:
+                self._steps.blockSignals(False)
+            return
+        self._last_step_row = row
+        self._stack.setCurrentIndex(row)
+
+    def open_signal_curves_window(self) -> SignalCurvesWindow:
+        """打开（或置前）信号曲线独立窗口，并同步当前已加载数据与文件勾选。"""
+        LOG.info("打开「信号曲线」窗口: 首次=%s, 已加载文件数=%s",
+                 self.curves_window is None,
+                 len(self._bundle.recordings) if self._bundle is not None else 0)
+        if self.curves_window is None:
+            self.curves_window = SignalCurvesWindow(self)
+            if self._bundle is not None:
+                files = set(self.selected_paths()) if self._file_list.count() else None
+                self.curves_window.set_bundle(self._bundle, files)
+        # 档位/阶段语义的信号画阶梯，其余连点成线（配置可能在窗口关闭期间改过）
+        self.curves_window.set_step_signals(self.picker.discrete_signals())
+        self.curves_window.show()
+        self.curves_window.raise_()
+        self.curves_window.activateWindow()
+        return self.curves_window
+
+    def _sync_curves_files(self) -> None:
+        if self.curves_window is not None and self._bundle is not None:
+            files = set(self.selected_paths()) if self._file_list.count() else None
+            self.curves_window.set_selected_files(files)
+
+    def _sync_curves_steps(self) -> None:
+        """标注的语义类型变化时同步曲线阶梯信号（档位/阶段画阶梯）。"""
+        if self.curves_window is not None:
+            self.curves_window.set_step_signals(self.picker.discrete_signals())
+
+    def closeEvent(self, event) -> None:
+        if self.curves_window is not None:
+            self.curves_window.close()
+        super().closeEvent(event)
 
     # ------------------------------------------------------------ ① 打开数据文件
     def _build_page_open(self) -> QWidget:
@@ -203,20 +304,29 @@ class MainWindow(QMainWindow):
         return page
 
     def _on_pick_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择数据文件", "", self._file_filter())
+        LOG.info("用户点击「选择数据文件」，打开文件对话框（filter=%s，当前目录=%s）",
+                 self._file_filter(), os.getcwd())
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "选择数据文件", "", self._file_filter()
+        )
+        LOG.info("文件对话框返回 %d 个路径: %s", len(paths), paths)
         if not paths:
             return
         paths = list(dict.fromkeys(_abs_path(p) for p in paths))
         # 再次选择是追加：只加载本次新选的文件，不动已取消勾选的旧文件
         known = {_path_key(p) for p in self._paths}
         fresh = [p for p in paths if _path_key(p) not in known]
+        LOG.info("规范化后 %d 个路径，其中新增 %d 个: %s", len(paths), len(fresh), fresh)
         if not fresh:
             self.statusBar().showMessage("所选文件已在列表中，未重复加载。")
             return
         self.open_files(fresh)
 
     def _on_pick_dbc(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择 DBC 文件", "", "DBC 文件 (*.dbc)")
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "选择 DBC 文件", "", "DBC 文件 (*.dbc)"
+        )
+        LOG.info("DBC 对话框返回 %d 个路径: %s", len(paths), paths)
         if not paths:
             return
         paths = list(dict.fromkeys(_abs_path(p) for p in paths))
@@ -267,6 +377,22 @@ class MainWindow(QMainWindow):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(states.get(_path_key(path), Qt.CheckState.Checked))
 
+    def _warm_signal_names(self) -> set[str]:
+        """MF4/MDF3 加载阶段只预解码配置中的分析角色信号，其余通道按需解码。"""
+        names: set[str] = set()
+        try:
+            for ch in self.picker.build_channels():
+                for attr in ("current_gear_signal", "target_gear_signal", "state_signal"):
+                    n = getattr(ch, attr, "")
+                    if isinstance(n, str) and n:
+                        names.add(n)
+                for n in getattr(ch, "other_signals", ()) or ():
+                    if isinstance(n, str) and n:
+                        names.add(n)
+        except Exception:  # 界面尚未完成通道配置时退化为全惰性
+            pass
+        return names
+
     def open_files(self, paths: list[str], *, update_master: bool = True) -> None:
         """加载指定文件（后台线程调 ingest.open_many）。
 
@@ -287,15 +413,17 @@ class MainWindow(QMainWindow):
             dbc, _ = QFileDialog.getOpenFileNames(
                 self, "检测到 BLF/ASC 文件，请选择 DBC", "", "DBC 文件 (*.dbc)"
             )
+            LOG.info("加载需要 DBC，弹出 DBC 对话框返回 %d 个路径: %s", len(dbc), dbc)
             if dbc:
                 self._dbc_paths = list(dbc)
                 self._dbc_label.setText(f"DBC：已选 {len(dbc)} 个")
             else:
                 self._show_error("缺少 DBC", "BLF/ASC 文件必须提供 DBC 文件才能解析。")
                 return
-        self._open_status.setText("正在加载勾选文件…（大文件请稍候，进度显示逐文件完成度）")
+        self._open_status.setText("正在扫描文件建立信号目录…（只扫描不解码；出现值/分析/曲线需要时再按索引读取信号）")
         self._open_progress.setValue(0)
         self._open_progress.show()
+        LOG.info("启动加载: %d 个文件, DBC=%d 个: %s", len(load_paths), len(self._dbc_paths), load_paths)
         self._load_worker = LoadWorker(load_paths, self._dbc_paths, self)
         self._load_worker.succeeded.connect(self._on_loaded)
         self._load_worker.progress.connect(self._on_load_progress)
@@ -307,6 +435,7 @@ class MainWindow(QMainWindow):
         self._open_status.setText(stage)
 
     def _on_load_failed(self, msg: str) -> None:
+        LOG.error("加载失败: %s", msg)
         self._open_progress.hide()
         self._open_status.setText("加载失败")
         self._show_error("打开文件失败", msg)
@@ -317,6 +446,8 @@ class MainWindow(QMainWindow):
         from shiftscope.core import DataBundle
 
         loaded = list(dict.fromkeys(_abs_path(rec.file) for rec in bundle.recordings))
+        LOG.info("加载成功: 本次 %d 个文件, %d 个信号(合计) → %s", len(loaded),
+                 len(bundle.all_signal_names()), [Path(p).name for p in loaded])
         # 增量加载/重载 DBC 时不能丢掉之前已加载的文件：同路径的新 Recording 替换旧
         # 的，其余旧 Recording 保留，再把结果灌回 picker（勾选与标注会保留）。
         new_keys = {_path_key(rec.file) for rec in bundle.recordings}
@@ -333,6 +464,7 @@ class MainWindow(QMainWindow):
         else:
             self._paths = _merge_paths(self._paths, loaded)
         self._sync_file_list()
+        self._sync_curves_files()
         selected = self.selected_paths()
         loaded_keys = {_path_key(p) for p in self._loaded_paths}
         pending = [p for p in selected if _path_key(p) not in loaded_keys]
@@ -382,6 +514,7 @@ class MainWindow(QMainWindow):
                 self.picker.clear_bundle()
         self._sync_file_list()
         self._on_file_check_changed()
+        self._sync_curves_files()
         self.statusBar().showMessage(f"已从列表删除 {len(removing)} 个文件。")
 
     def _on_file_check_changed(self, _item=None) -> None:
@@ -399,6 +532,7 @@ class MainWindow(QMainWindow):
         if pending:
             msg += f" 有 {len(pending)} 个新勾选文件尚未加载，请点击「加载文件」。"
         self._open_status.setText(msg)
+        self._sync_curves_files()
 
     def selected_paths(self) -> list[str]:
         return [
@@ -448,14 +582,22 @@ class MainWindow(QMainWindow):
         cfg_row.addStretch(1)
         lay.addLayout(cfg_row)
         self.picker = SignalPickerPanel(page)
+        self.picker.mapping_changed.connect(self._sync_curves_steps)
         # 直接用 picker 内部的 QSplitter 分区（可拖动分隔条放大任一区块）。
         lay.addWidget(self.picker, 1)
         return page
 
     def set_bundle(self, bundle) -> None:
         """灌入 DataBundle（测试可直接调用，不经过 ingest）。"""
+        LOG.info("set_bundle: %d 个文件, %d 个信号; 曲线窗口=%s",
+                 len(bundle.recordings), len(bundle.all_signal_names()),
+                 "已打开" if self.curves_window is not None else "未打开")
         self._bundle = bundle
         self.picker.set_bundle(bundle)
+        if self.curves_window is not None:
+            files = set(self.selected_paths()) if self._file_list.count() else None
+            self.curves_window.set_bundle(bundle, files)
+            self._sync_curves_steps()
 
     # ------------------------------------------------------------ ③ 参数设置
     def _build_page_params(self) -> QWidget:
@@ -705,6 +847,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "导出配置为文件", "shiftscope_config.json", "ShiftScope 配置 (*.json)"
         )
+        LOG.info("导出配置对话框返回: %r", path)
         if not path:
             return
         if not path.lower().endswith(".json"):
@@ -727,6 +870,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self, "导入配置", start, "ShiftScope 配置 (*.json);;所有文件 (*)"
         )
+        LOG.info("导入配置对话框返回: %r", path)
         if path:
             self.import_config_file(path)
 
@@ -868,6 +1012,9 @@ class MainWindow(QMainWindow):
         self._btn_run.setEnabled(False)
         self.progress.setValue(0)
         self._stage_label.setText("开始分析…")
+        LOG.info("启动分析: %d 个文件, %d 个通道, 阈值=%s",
+                 len(bundle.recordings), len(cfg.channels),
+                 {a: getattr(cfg, a) for a, _l, _d, _t in THRESHOLD_FIELDS})
         self._analyze_worker = AnalyzeWorker(bundle, cfg, self)
         self._analyze_worker.progress.connect(self._on_progress)
         self._analyze_worker.succeeded.connect(self._on_analyzed)
@@ -880,6 +1027,7 @@ class MainWindow(QMainWindow):
         self._stage_label.setText(f"{stage}…")
 
     def _on_analyzed(self, result: AnalysisResult) -> None:
+        LOG.info("分析完成: %d 个事件, %d 个校验问题", len(result.events), len(result.issues))
         self.current_result = result
         self.progress.setValue(100)
         n_err = sum(1 for i in result.issues if i.level == "ERROR")
@@ -898,6 +1046,7 @@ class MainWindow(QMainWindow):
         self._steps.setCurrentRow(3)
 
     def _on_analyze_failed(self, msg: str) -> None:
+        LOG.error("分析失败: %s", msg)
         self._stage_label.setText("分析失败")
         self._show_error("分析失败", msg)
 
@@ -949,6 +1098,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "导出 xlsx", "shiftscope_result.xlsx", "Excel 文件 (*.xlsx)"
         )
+        LOG.info("导出 xlsx 对话框返回: %r", path)
         if path:
             self.export_result(path)
 
@@ -962,6 +1112,7 @@ class MainWindow(QMainWindow):
             return
         self._btn_export.setEnabled(False)
         self.statusBar().showMessage("正在导出…")
+        LOG.info("启动导出: → %s", path)
         self._export_worker = ExportWorker(self.current_result, path, self)
         self._export_worker.succeeded.connect(self._on_exported)
         self._export_worker.failed.connect(
@@ -971,6 +1122,7 @@ class MainWindow(QMainWindow):
         self._export_worker.start()
 
     def _on_exported(self, path: str) -> None:
+        LOG.info("导出完成: %s", path)
         self.statusBar().showMessage(f"导出完成：{path}")
 
     # ------------------------------------------------------------ 公共工具
@@ -984,9 +1136,23 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
 
         deadline = time.monotonic() + timeout_ms / 1000.0
-        for w in (self._load_worker, self._analyze_worker, self._export_worker):
-            if w is not None and w.isRunning():
+        while True:
+            workers = (
+                self._load_worker, self._analyze_worker, self._export_worker,
+                getattr(self.picker, "_obs_worker", None),
+            )
+            running = [w for w in workers if w is not None and w.isRunning()]
+            if running:
                 remaining = max(1, int((deadline - time.monotonic()) * 1000))
-                w.wait(remaining)
-        QApplication.processEvents()
-        QApplication.processEvents()
+                running[0].wait(remaining)
+                QApplication.processEvents()
+                continue
+            QApplication.processEvents()
+            obs = getattr(self.picker, "_obs_worker", None)
+            wanted = getattr(self.picker, "_obs_wanted", None)
+            if (obs is not None and obs.isRunning()) or (
+                wanted and self._bundle is not None
+            ):
+                if time.monotonic() < deadline:
+                    continue
+            break

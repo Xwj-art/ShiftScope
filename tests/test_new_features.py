@@ -34,12 +34,12 @@ def test_blf_fast_matches_python_can():
 
 
 def test_blf_c_extension_matches_numpy():
-    """C 扩展与 numpy 向量化实现逐字段全量一致。"""
+    """Rust 原生扩展与 numpy 向量化实现逐字段全量一致。"""
     import numpy as np
     from shiftscope.ingest import blf_fast as bf
 
     if bf._C_EXT is None:
-        pytest.skip("C 扩展未编译")
+        pytest.skip("Rust 原生扩展未编译（先运行 python build_native.py）")
     p = _blf_path()
     if not p:
         pytest.skip("测试 BLF 文件不可用")
@@ -48,11 +48,11 @@ def test_blf_c_extension_matches_numpy():
     got = bf._extract_from_containers(containers, object_count, use_c=True)
     assert len(ref) == len(got) == 4
     for a, b in zip(ref, got):
-        assert np.array_equal(a, b), "C 扩展与 numpy 实现结果不一致"
+        assert np.array_equal(a, b), "Rust 原生扩展与 numpy 实现结果不一致"
 
 
 def test_blf_fallback_without_c_extension(monkeypatch):
-    """C 扩展不可用时，extract_frames 自动回退 numpy 实现。"""
+    """原生扩展不可用时，extract_frames 自动回退 numpy 实现。"""
     from shiftscope.ingest import blf_fast as bf
 
     p = _blf_path()
@@ -200,14 +200,14 @@ def test_disk_cache_hit_and_invalidation(tmp_path, monkeypatch):
     assert k1 != k2, "文件 mtime 变化后缓存 key 应失效"
 
 
-def test_asc_c_extension_matches_python_can():
-    """ASC C 扩展与 python-can 逐字段一致（抽样对照，257 万帧全量已手动验证）。"""
+def test_asc_native_extension_matches_python_can():
+    """ASC Rust 原生扩展与 python-can 逐字段一致（抽样对照，257 万帧全量已手动验证）。"""
     import numpy as np
     import can
     from shiftscope.ingest import asc_fast
 
     if asc_fast._C_EXT is None:
-        pytest.skip("ASC C 扩展不可用（先运行 python build_blf_ext.py）")
+        pytest.skip("ASC Rust 原生扩展不可用（先运行 python build_native.py）")
     p = str(data_path("asc/ND02513_20261201_083339_277_002.asc", extract=True))
     if not os.path.exists(p):
         pytest.skip("ASC 测试数据不可用")
@@ -225,8 +225,38 @@ def test_asc_c_extension_matches_python_can():
         assert dmat[i, :dlen[i]].tobytes() == bytes(msgs[i].data)
 
 
+def test_asc_python_fast_fallback_matches_python_can():
+    """无原生扩展时纯 Python/numpy 快速路径与 python-can 严格逐帧等价，且拒绝 FD/远程帧。"""
+    import numpy as np
+    import can
+    from shiftscope.ingest import asc_fast
+
+    p = str(data_path("asc/自学习三.asc"))
+    if not os.path.exists(p):
+        pytest.skip("ASC 测试数据不可用")
+    assert asc_fast.supported(p)
+    f, ts, dmat, dlen = asc_fast.extract_frames(p)
+    msgs = []
+    with can.ASCReader(p) as reader:
+        for m in reader:
+            msgs.append(m)
+    assert len(f) == len(msgs)
+    assert np.array_equal(f, [m.arbitration_id for m in msgs])
+    assert np.array_equal(ts, [m.timestamp for m in msgs])
+    assert np.array_equal(dlen, [len(m.data) for m in msgs])
+    for i in range(0, len(msgs), max(1, len(msgs) // 200)):
+        assert dmat[i, :dlen[i]].tobytes() == bytes(msgs[i].data)
+
+    # 出现 CAN FD / 远程帧时必须拒绝快速路径，交由 python-can 兜底
+    with pytest.raises(asc_fast.ASCFastError):
+        asc_fast._extract_frames_py(
+            "0.000000 2 18fe5be8x Rx d 8 57 ff ff 7d 7d ff 04 ff\n"
+            "0.001000 2 18fe5be8x Rx r 8\n"
+        )
+
+
 def test_dbc_parsed_once_per_session(monkeypatch):
-    """一次加载会话中 DBC 只解析一次：共享映射注入后命中缓存。"""
+    """同一 DBC 在多次加载中只解析一次：命中 _DBC_CACHE 文件签名缓存。"""
     import cantools.database
     from shiftscope.ingest import can_source as cs
 
@@ -234,23 +264,16 @@ def test_dbc_parsed_once_per_session(monkeypatch):
     if not DBC.exists():
         pytest.skip("DBC 测试数据不可用")
     cs._DBC_CACHE.clear()
-    shared = cs.prime_dbc_cache([dbc])
-    assert shared is not None
-
-    # 模拟子进程：清空缓存后只注入共享映射
-    cs._DBC_CACHE.clear()
-    cs.set_shared_dbc_messages(shared)
+    msgs1 = cs._load_dbc_messages([dbc])
+    assert len(msgs1) > 0
 
     def boom(*a, **k):
         raise AssertionError("DBC 被重复解析")
 
     monkeypatch.setattr(cantools.database, "load_file", boom)
-    msgs = cs._load_dbc_messages([dbc])
-    assert len(msgs) > 0
-
-    # 不同 DBC 集合（签名不匹配）必须拒绝共享 → 触发解析（这里应抛 AssertionError）
-    with pytest.raises(Exception):
-        cs._load_dbc_messages([dbc, dbc])
+    msgs2 = cs._load_dbc_messages([dbc])
+    assert msgs2 is not None
+    assert len(msgs2) == len(msgs1)
 
 
 def test_can_open_is_lazy_and_decodes_on_demand():
@@ -363,11 +386,13 @@ def test_value_range_signal_not_in_channel_roles_is_checked():
 
 
 def test_can_message_cache_reused_for_same_message_signals(monkeypatch):
-    """同一报文的多个信号只解码一次；缓存结果与不缓存路径完全一致。"""
+    """同一报文的多个信号共享去重帧，各自只解自己一列，逐值等于整报文解码参考。"""
     import numpy as np
 
-    from shiftscope.ingest import open_any
+    from shiftscope.ingest import blf_fast, open_any
     from shiftscope.ingest import can_source as cs
+    from shiftscope.ingest.can_source import _load_dbc_messages
+    from shiftscope.ingest.values import sort_and_dedupe
 
     p = _blf_path()
     dbc = DATA_ROOT / "dbc" / "T1项目CAN通讯矩阵V4.5-MTCU.dbc"
@@ -377,27 +402,112 @@ def test_can_message_cache_reused_for_same_message_signals(monkeypatch):
     names = ("ETC2_T1_TrsmCurrGr", "ETC2_T1_TrsmSeldGr")
 
     calls = []
-    orig = cs._CanSignalLoader._decode_unique_frames
+    orig = cs._CanSignalLoader._unique_from_frame_arrays
 
-    def wrapped(self, fid):
-        calls.append(fid)
-        return orig(self, fid)
+    def wrapped(self, *args, **kwargs):
+        calls.append(args)
+        return orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(cs._CanSignalLoader, "_decode_unique_frames", wrapped)
+    monkeypatch.setattr(cs._CanSignalLoader, "_unique_from_frame_arrays", wrapped)
     rec = open_any(p, dbc_paths=[dbc]).recordings[0]
     a = rec.get(names[0])
     b = rec.get(names[1])
-    assert calls and len(calls) == 1, "同报文第二个信号应复用缓存，不再解码"
+    assert calls and len(calls) == 1, "同报文第二个信号应复用按索引读出的去重帧，不再重复读帧去重"
     assert len(a) and len(b)
-    assert 418383107 in rec._loader._msg_cache
+    assert set(rec._cache) == set(names)
 
-    # 关闭缓存走原路径，结果必须逐值一致
-    ref = open_any(p, dbc_paths=[dbc]).recordings[0]
-    ref._loader._CACHE_MAX_CELLS = 0
-    for name, got in zip(names, (a, b)):
-        exp = ref.get(name)
-        assert np.array_equal(got.t, exp.t)
-        assert np.array_equal(got.v, exp.v)
+    # 参考：整报文 message.decode 逐帧取同名信号
+    msg = next(
+        m for m in _load_dbc_messages([dbc]).values()
+        if any(s.name == names[0] for s in m.signals)
+    )
+    fids, ts, datas, dlen = blf_fast.extract_frames(p)
+    sel = np.flatnonzero(fids == msg.frame_id)
+    for name, got in ((names[0], a), (names[1], b)):
+        rt, rv = [], []
+        for i in sel:
+            try:
+                d = msg.decode(datas[i, : dlen[i]].tobytes(), decode_choices=False)
+            except Exception:
+                continue
+            if name in d:
+                rt.append(float(ts[i]))
+                rv.append(float(d[name]))
+        ref_t, ref_v = sort_and_dedupe(rt, rv)
+        assert len(got) == len(ref_t)
+        assert np.allclose(got.t, ref_t)
+        assert np.allclose(got.v, ref_v)
+
+
+def test_can_single_signal_decode_matches_full_decode_on_huge_message():
+    """253 信号的大报文：单信号解码与整报文解码逐值一致（只解请求的那一列）。"""
+    import numpy as np
+
+    from shiftscope.ingest import blf_fast, open_any
+    from shiftscope.ingest.can_source import _load_dbc_messages
+    from shiftscope.ingest.values import sort_and_dedupe
+
+    p = _blf_path()
+    dbc = DATA_ROOT / "dbc" / "T1项目CAN通讯矩阵V4.5-MTCU.dbc"
+    if not p or not dbc.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    dbc = str(dbc)
+    msg_by_id = _load_dbc_messages([dbc])
+    fids, ts, datas, dlen = blf_fast.extract_frames(p)
+    # 选测试 BLF 中真实出现、且所属报文信号数最多的那个信号
+    counts = np.unique(fids, return_counts=True)
+    present = dict(zip(counts[0].tolist(), counts[1].tolist()))
+    cand = [m for m in msg_by_id.values() if m.frame_id in present]
+    msg = max(cand, key=lambda m: len(m.signals))
+    assert len(msg.signals) > 100, "测试数据应覆盖超大报文"
+    name = msg.signals[0].name
+    rec = open_any(p, dbc_paths=[dbc]).recordings[0]
+    # 导出名：多条报文同名信号带「报文名.」前缀（与 can_source 一致）
+    from shiftscope.ingest.can_source import _export_signal_names
+
+    export = _export_signal_names(msg_by_id)[(msg.frame_id, name)]
+    got = rec.get(export)
+
+    sel = np.flatnonzero(fids == msg.frame_id)
+    rt, rv = [], []
+    for i in sel:
+        try:
+            d = msg.decode(datas[i, : dlen[i]].tobytes(), decode_choices=False)
+        except Exception:
+            continue
+        if name in d:
+            rt.append(float(ts[i]))
+            rv.append(float(d[name]))
+    ref_t, ref_v = sort_and_dedupe(rt, rv)
+    assert len(got) == len(ref_t) > 0
+    assert np.allclose(got.t, ref_t)
+    assert np.allclose(got.v, ref_v)
+
+
+def test_can_multiplexed_message_decodes_via_full_path():
+    """多路复用报文：不能套单信号格式，按复用器选择信号组的整报文路径解码。"""
+    import numpy as np
+    import cantools
+
+    from shiftscope.ingest import can_source as cs
+
+    db = cantools.database.load_string(
+        'VERSION ""\n\nNS_ :\n\tNS_DESC_\n\nBS_:\n\nBU_: ECU\n\n'
+        'BO_ 256 MuxMsg: 8 ECU\n'
+        ' SG_ Mux M : 0|8@1+ (1,0) [0|255] "" ECU\n'
+        ' SG_ SigA m0 : 8|8@1+ (1,0) [0|255] "" ECU\n'
+        ' SG_ SigB m1 : 8|16@1+ (0.1,0) [0|6553] "" ECU\n',
+        database_format="dbc",
+    )
+    msg = db.messages[0]
+    assert msg.is_multiplexed()
+    raw0 = msg.encode({"Mux": 0, "SigA": 42})
+    raw1 = msg.encode({"Mux": 1, "SigB": 1234})
+    payloads, lens = [raw0, raw1], np.array([len(raw0), len(raw1)], dtype=np.int64)
+    got_a = cs._CanSignalLoader._decode_signal_column(msg, "SigA", payloads, lens)
+    got_b = cs._CanSignalLoader._decode_signal_column(msg, "SigB", payloads, lens)
+    assert got_a[0] == 42.0 and np.isnan(got_a[1])
+    assert np.isnan(got_b[0]) and abs(got_b[1] - 1234.0) < 1e-9
 
 
 def test_multiple_continuous_other_signals_both_get_endpoint_columns():
@@ -480,3 +590,72 @@ def test_event_table_average_rows_per_shift_type():
     assert down[table.columns.index("摘档(ms)")] == pytest.approx(200.0)
     # 没有发生过的阶段平均为 None（显示 /）
     assert down[table.columns.index("进档(ms)")] is None
+
+
+def test_can_open_many_catalog_mode_scans_only_and_decodes_on_demand():
+    """目录模式加载：只扫描建索引，不解码任何信号；取信号时才按索引解码并缓存。"""
+    from shiftscope.ingest import open_many
+    from shiftscope.ingest import can_source as cs
+
+    p = _blf_path()
+    dbc = str(DBC)
+    if not p or not DBC.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    cs._frame_cache_reset()
+    b = open_many([p, p], dbc_paths=[dbc])
+    assert len(b.recordings) == 2
+    r0, r1 = b.recordings
+    n_sig = len(r0.catalog)
+    # 加载阶段不缓存任何信号、不读全文件帧数组
+    assert len(r0._cache) == 0 and len(r1._cache) == 0
+    assert r0.cache_misses == 0 and r1.cache_misses == 0
+    assert not r0._loader.frames_loaded and not r1._loader.frames_loaded
+    # 扫描索引已就绪，目录统计直接来自扫描结果
+    assert r0._loader.frame_index_loaded and r1._loader.frame_index_loaded
+    m0 = next(m for m in r0.catalog if m.sample_count > 0)
+    m1 = next(m for m in r1.catalog if m.name == m0.name)
+    assert m1.sample_count == m0.sample_count and m1.t_min == m0.t_min
+    # 取信号时按索引只读目标报文帧并解码，结果缓存进 Recording
+    s0 = r0.get(m0.name)
+    assert len(s0) > 0 and r0.get(m0.name) is s0 and r0.cache_misses == 1
+    assert not r0._loader.frames_loaded  # 没有回退到整文件读帧
+    s1 = r1.get(m1.name)
+    assert len(s1) == len(s0)
+    assert cs.frame_cache_stats()["misses"] == 0
+
+
+def test_can_open_many_eager_option_still_decodes_all_signals():
+    """eager=True 保留给工具/测试：加载阶段解出全部信号并释放帧数组。"""
+    from shiftscope.ingest import open_many
+    from shiftscope.ingest import can_source as cs
+
+    p = _blf_path()
+    dbc = str(DBC)
+    if not p or not DBC.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    cs._frame_cache_reset()
+    b = open_many([p, p], dbc_paths=[dbc], eager=True)
+    r0, r1 = b.recordings
+    assert len(r0._cache) == len(r0.catalog) > 0
+    assert len(r1._cache) == len(r1.catalog) > 0
+    assert not r0._loader.frames_loaded and not r1._loader.frames_loaded
+
+
+def test_can_open_many_lazy_option_still_available_for_internal_tests():
+    """eager=False（默认）为目录扫描：不读帧数组、不缓存信号。"""
+    from shiftscope.ingest import open_many
+
+    p = _blf_path()
+    dbc = str(DBC)
+    if not p or not DBC.exists():
+        pytest.skip("BLF/DBC 测试数据不可用")
+    b = open_many([p, p], dbc_paths=[dbc], eager=False)
+    r0, r1 = b.recordings
+    assert not r0._loader.frames_loaded and not r1._loader.frames_loaded
+    assert not r0._cache and not r1._cache
+
+
+def test_default_min_phase_ms_is_8():
+    from shiftscope.core import EngineConfig
+
+    assert EngineConfig().min_phase_ms == 8.0

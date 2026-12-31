@@ -13,8 +13,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from shiftscope.core import (
-    KIND_GEAR,
-    KIND_IDLE,
     KIND_IGNORE,
     KIND_PHASE,
     UNLABELLED,
@@ -59,22 +57,11 @@ def rle_segments(
     n = len(series)
     if n == 0:
         return []
-    t = series.t
-    v = series.v
-
-    is_numeric = np.issubdtype(v.dtype, np.number) and not np.issubdtype(
-        v.dtype, np.bool_
-    )
-    if is_numeric:
-        vf = np.asarray(v, dtype=np.float64)
-        if bool(np.isfinite(vf).all()):
-            nv = np.round(vf, 6)
-            starts = np.concatenate(([0], np.nonzero(nv[1:] != nv[:-1])[0] + 1))
-            seg_vals = nv[starts]  # 每段首值（归一值）
-            return _build_segments(series, t, starts, seg_vals, gap_threshold_s,
-                                   single_sample_ms, n)
-    # 回退：字符串枚举 / 含非有限值 → 逐样本归一
-    return _build_segments_slow(series, t, gap_threshold_s, single_sample_ms, n)
+    # 无损行程压缩缓存（SignalSeries.runs）：等值段只算一次；
+    # 同一信号再次分析/调阈值时直接复用，避免重复扫全量采样。
+    starts, seg_vals = series.runs()
+    return _build_segments(series, series.t, starts, seg_vals,
+                           gap_threshold_s, single_sample_ms, n)
 
 
 def _build_segments(series, t, starts, seg_vals, gap_threshold_s, single_sample_ms, n):
@@ -96,7 +83,8 @@ def _build_segments(series, t, starts, seg_vals, gap_threshold_s, single_sample_
     tt = t
     out: list[RawSegment] = []
     append = out.append
-    for s, e, v in zip(starts.tolist(), ends.tolist(), seg_vals.tolist()):
+    vals = seg_vals.tolist() if hasattr(seg_vals, "tolist") else seg_vals
+    for s, e, v in zip(starts.tolist(), ends.tolist(), vals):
         if e < n:
             t1 = float(tt[e])
             prefix_at_e = int(gap_prefix[e])
@@ -107,7 +95,7 @@ def _build_segments(series, t, starts, seg_vals, gap_threshold_s, single_sample_
             RawSegment(
                 t0=float(tt[s]),
                 t1=t1,
-                value=float(v),
+                value=float(v) if isinstance(v, (int, float, np.number)) else v,
                 spans_gap=prefix_at_e - int(gap_prefix[s]) > 0,
             )
         )
@@ -149,23 +137,36 @@ def _segment_kind_label(vd, cfg: EngineConfig) -> tuple[str, str, str, bool]:
 def _batch_values_at(series: SignalSeries, t0s) -> list:
     """批量阶跃保持取值：对一组时刻返回归一值（等价逐个 value_at，向量化）。
 
-    value_at 语义：searchsorted(t, ts, "right") - 1，越界取首样本，再 norm_value。
+    value_at 语义：searchsorted(t, ts, "right") - 1，再 norm_value；
+    但**早于首采样的时刻返回 None**（不向前外推 v[0]），与输出表缺失占位一致。
     数值且全有限时 round(raw, 6) 向量化；否则逐元素 norm_value 兜底。
     6.4 万段 × 逐次 value_at（searchsorted+norm_value）是引擎热点，批量后
     一次 searchsorted + 一次 round。
     """
     ts = np.asarray(t0s, dtype=np.float64)
+    if ts.size == 0:
+        return []
+    if series.t.size == 0:
+        return [None] * int(ts.size)
     idx = np.searchsorted(series.t, ts, side="right") - 1
-    np.maximum(idx, 0, out=idx)
-    raw = series.v[idx]
+    covered = (idx >= 0) & (ts >= float(series.t[0]))
+    assert np.array_equal(covered, ts >= float(series.t[0])), "覆盖判定必须与首采样一致"
+    idx_safe = np.where(covered, idx, 0)
+    raw = series.v[idx_safe]
     is_numeric = np.issubdtype(series.v.dtype, np.number) and not np.issubdtype(
         series.v.dtype, np.bool_
     )
     if is_numeric:
         rf = np.asarray(raw, dtype=np.float64)
         if bool(np.isfinite(rf).all()):
-            return np.round(rf, 6).tolist()
-    return [norm_value(x) for x in raw]
+            vals = np.round(rf, 6).tolist()
+        else:
+            vals = [norm_value(x) for x in raw]
+    else:
+        vals = [norm_value(x) for x in raw]
+    if bool(covered.all()):
+        return vals
+    return [v if ok else None for v, ok in zip(vals, covered.tolist())]
 
 
 def semantic_segments(
@@ -212,18 +213,25 @@ def semantic_segments(
         phase, label, kind, is_failure, axis = meta
         if target_series is not None:
             tv = tgt_vals[i]
-            target_gear = tgt_labels.get(tv, missing)
-            if target_gear is missing:
-                target_gear = gear_label(tgt_name, tv)
-                tgt_labels[tv] = target_gear
+            if tv is None:
+                # 阶段早于目标档信号首采样：档位未知，留空（输出表显示 "/"）
+                target_gear = ""
+            else:
+                target_gear = tgt_labels.get(tv, missing)
+                if target_gear is missing:
+                    target_gear = gear_label(tgt_name, tv)
+                    tgt_labels[tv] = target_gear
         else:
             target_gear = ""
         if current_series is not None:
             cv = cur_vals[i]
-            current_gear = cur_labels.get(cv, missing)
-            if current_gear is missing:
-                current_gear = gear_label(cur_name, cv)
-                cur_labels[cv] = current_gear
+            if cv is None:
+                current_gear = ""
+            else:
+                current_gear = cur_labels.get(cv, missing)
+                if current_gear is missing:
+                    current_gear = gear_label(cur_name, cv)
+                    cur_labels[cv] = current_gear
         else:
             current_gear = ""
         segs.append(

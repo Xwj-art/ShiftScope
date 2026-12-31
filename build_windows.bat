@@ -57,15 +57,19 @@ echo.
 echo [OK] Dependencies installed.
 echo.
 
-REM ---- 3.5 Build optional BLF C extension (4x faster BLF parsing) ----
-echo [STEP 2/4] Building optional BLF C extension...
-python build_blf_ext.py
+REM ---- 3.5 Build optional Rust native extension (BLF/ASC scan + signal decode) ----
+echo [STEP 2/4] Building Rust native extension...
+where cargo >nul 2>nul
 if errorlevel 1 (
-    echo [WARN] C extension build failed - BLF will use the pure-Python fallback.
-    echo         To enable it, install Visual Studio Build Tools with
-    echo         "Desktop development with C++" and run this script again.
+    echo [WARN] Rust toolchain not found - BLF/ASC/decode will use pure-Python fallback.
+    echo        To enable it, install Rust from https://rustup.rs and run this script again.
 ) else (
-    echo [OK] BLF C extension built.
+    python build_native.py
+    if errorlevel 1 (
+        echo [WARN] Rust extension build failed - pure-Python fallback will be used.
+    ) else (
+        echo [OK] Rust native extension built.
+    )
 )
 echo.
 

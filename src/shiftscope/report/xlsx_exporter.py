@@ -115,33 +115,34 @@ class XlsxExporter:
         self, ws, columns: list[str], rows: list[list], note: str
     ) -> None:
         """填充单个 sheet：表头加粗、冻结首行、格式化数据、自适应列宽。"""
-        # 表头
-        for col_idx, header in enumerate(columns, start=1):
-            cell = ws.cell(row=1, column=col_idx, value=str(header))
-            cell.font = _HEADER_FONT
+        if not columns:
+            return
+        ncol = len(columns)
+        # 表头（逐格写以设置加粗字体）
+        header = [str(h) for h in columns]
+        ws.append(header)
+        for col_idx in range(1, ncol + 1):
+            ws.cell(row=1, column=col_idx).font = _HEADER_FONT
         ws.freeze_panes = "A2"
 
-        # 数据行（按列对齐；缺列补 None，多列截断，保持表结构整齐）
-        formatted_rows: list[list[str | int | float]] = []
+        # 数据行整行 append（比逐格 ws.cell 分配对象快），同时收集列宽样本
+        width_vals: list[list[object]] = [[h] for h in header]
         for row in rows:
-            padded = list(row[: len(columns)]) + [None] * (len(columns) - len(row))
-            formatted_rows.append([format_cell(v) for v in padded])
-
-        for row_idx, frow in enumerate(formatted_rows, start=2):
-            for col_idx, value in enumerate(frow, start=1):
-                ws.cell(row=row_idx, column=col_idx, value=value)
+            padded = list(row[:ncol]) + [None] * (ncol - len(row))
+            frow = [format_cell(v) for v in padded]
+            ws.append(frow)
+            for ci, value in enumerate(frow):
+                width_vals[ci].append(value)
 
         # 备注：数据区下方空一行后写「备注：...」
         if note:
-            note_row = 2 + len(formatted_rows) + 1
-            ws.cell(row=note_row, column=1, value=f"备注：{note}")
+            ws.append([None] * ncol)
+            ws.append([f"备注：{note}"])
 
         # 列宽自适应（表头 + 已格式化数据，上限在 formatters 中定义）
-        for col_idx, header in enumerate(columns, start=1):
-            values: list[object] = [str(header)]
-            values.extend(r[col_idx - 1] for r in formatted_rows)
+        for col_idx in range(1, ncol + 1):
             ws.column_dimensions[get_column_letter(col_idx)].width = column_width(
-                values
+                width_vals[col_idx - 1]
             )
 
     @staticmethod

@@ -106,10 +106,16 @@ def build_segment_table(
     cfg: EngineConfig,
     metas: dict[str, SignalMeta] | None = None,
     time_origins: dict[str, float] | None = None,
+    file_labels: dict[str, str] | None = None,
 ) -> StatTable:
-    """分段统计：只列阶段段；其他信号以列形式附加。时间按文件取相对值。"""
+    """分段统计：只列阶段段；其他信号以列形式附加。时间按文件取相对值。
+
+    file_labels: 文件路径 → 展示名（「序号. 文件名」，与曲线窗口文件胶囊一致）；
+    未提供时原样写 file。
+    """
     metas = metas or {}
     time_origins = time_origins or {}
+    file_labels = file_labels or {}
     others = _other_signals(cfg, metas)
     columns = list(SEGMENT_BASE_COLUMNS)
     for _sig, disp, is_cont, _is_gear in others:
@@ -127,7 +133,7 @@ def build_segment_table(
         counters[key] = counters.get(key, 0) + 1
         origin = time_origins.get(s.file, 0.0)
         row: list = [
-            s.channel, s.file, s.source_signal, counters[key],
+            s.channel, file_labels.get(s.file, s.file), s.source_signal, counters[key],
             _relative(s.t0, origin), _relative(s.t1, origin), round(s.duration_ms, 3),
             format_value(s.raw_value) if s.raw_value is not None else "",
             s.label, s.axis, "Y" if s.spans_gap else "",
@@ -158,9 +164,11 @@ def build_event_table(
     cfg: EngineConfig,
     time_origins: dict[str, float] | None = None,
     metas: dict[str, SignalMeta] | None = None,
+    file_labels: dict[str, str] | None = None,
 ) -> StatTable:
     time_origins = time_origins or {}
     metas = metas or {}
+    file_labels = file_labels or {}
     cols = event_columns(cfg)
     # 每个「其他信号」在异常项之前加两列：起始值 / 结束值
     endpoint_signals = _other_signals(cfg, metas)
@@ -175,7 +183,7 @@ def build_event_table(
     for ev in events:
         origin = time_origins.get(ev.file, 0.0)
         row: list = [
-            ev.index, ev.channel, ev.file,
+            ev.index, ev.channel, file_labels.get(ev.file, ev.file),
             _relative(ev.t0, origin), _relative(ev.t1, origin),
             round(ev.total_ms, 3), f"{ev.from_gear}→{ev.to_gear}",
             "Y" if ev.failed else "N", ev.state_sequence(),
@@ -197,9 +205,17 @@ def build_event_table(
 
     # 末尾按「通道 + 档位切换」追加各类换挡的平均值行（跨文件合并，不分文件）。
     # 序号列写非数字的「平均」：可视化解析时会自动跳过这些汇总行（它们不是事件）。
+    # 平均值只统计已完成事件（done=True）：被文件末尾截断的未完成事件不计入，
+    # 避免把半截换挡的时长混进均值。
+    # 无阶段且窗口宽度为 0 的瞬时档位翻转已在组装阶段不列为事件；这里保留防御性
+    # 过滤，避免外部直接构造的事件用 0ms 拉低同类均值。
     phase_cols = cfg.phase_columns()
     groups: dict[tuple[str, str], list[ShiftEvent]] = {}
     for ev in events:
+        if not ev.done:
+            continue
+        if not ev.phases and ev.t1 - ev.t0 <= 1e-9:
+            continue
         gkey = (ev.channel, f"{ev.from_gear}→{ev.to_gear}")
         groups.setdefault(gkey, []).append(ev)
     for (channel, gear_text), evs in groups.items():

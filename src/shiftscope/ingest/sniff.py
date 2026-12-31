@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 from ..core.errors import FormatNotRecognizedError, ShiftScopeError
+
+LOG = logging.getLogger(__name__)
 
 # 读取用于嗅探的文件头长度（字节）；覆盖 ASCI 前 60 行元数据的常见规模
 _SNIFF_HEAD_BYTES = 65536
@@ -114,15 +117,41 @@ def _is_csv(lines: list[str]) -> bool:
     return any(kw in first_field for kw in _TIME_KEYWORDS)
 
 
+def _looks_binary(raw: bytes, encoding: str | None) -> bool:
+    """文件头是否像二进制/密文（不是可读文本）。
+
+    仅当「按文本完全无法解码」还不够：随机密文字节偶尔能按 GBK 解出控制字符。
+    因此再看前 512 字节解码后的可打印字符占比（<85% 视为二进制）。
+    """
+    head = raw[:512]
+    if not head:
+        return False
+    if b"\x00" in head:
+        return True
+    if encoding is None:
+        return True
+    try:
+        text = head.decode(encoding, errors="replace")
+    except Exception:
+        return True
+    if not text:
+        return False
+    printable = sum(1 for ch in text if ch.isprintable() or ch in "\r\n\t")
+    return printable / len(text) < 0.85
+
+
 def sniff_format(path: str) -> str:
     """按文件头签名识别格式，返回 "mf4"|"blf"|"asc"|"asci"|"csv"。
 
     禁止只看扩展名；全部不匹配抛 FormatNotRecognizedError（附前 32 字节 hex）。
     """
     raw = _read_head(path)
+    head_hex = raw[:32].hex(" ")
     if raw[: len(_MDF4_MAGIC)] == _MDF4_MAGIC:
+        LOG.debug("格式识别: mf4 | %s", path)
         return "mf4"
     if raw[: len(_BLF_MAGIC)] == _BLF_MAGIC:
+        LOG.debug("格式识别: blf | %s", path)
         return "blf"
 
     encoding = detect_encoding(raw)
@@ -130,13 +159,26 @@ def sniff_format(path: str) -> str:
         text = raw.decode(encoding, errors="replace")
         lines = text.splitlines()
         if _is_asc(lines):
+            LOG.debug("格式识别: asc (%s) | %s", encoding, path)
             return "asc"
         if _is_asci(lines):
+            LOG.debug("格式识别: asci (%s) | %s", encoding, path)
             return "asci"
         if _is_csv(lines):
+            LOG.debug("格式识别: csv (%s) | %s", encoding, path)
             return "csv"
 
-    hex_head = raw[:32].hex(" ")
+    hex_head = head_hex
+    # 二进制/随机字节（不匹配已知签名且头字节基本不是可读文本）：常见于文件
+    # 被 DLP/加密沙箱按密文呈现给未授权进程（同目录下其它程序能正常读明文）。
+    looks_binary = _looks_binary(raw, encoding)
+    hint = ""
+    if looks_binary:
+        hint = (
+            "；文件头不是可识别文本，疑似被加密/DLP 保护——请把 ShiftScope "
+            "加入安全软件白名单，或改用源码方式运行（run_app.py）"
+        )
+    LOG.warning("格式识别失败: %s | 前 32 字节 hex: %s%s", path, hex_head, hint)
     raise FormatNotRecognizedError(
-        f"无法识别文件格式: {os.fspath(path)}（前 32 字节 hex: {hex_head}）"
+        f"无法识别文件格式: {os.fspath(path)}（前 32 字节 hex: {hex_head}）{hint}"
     )

@@ -1,9 +1,9 @@
 """控件层：多选下拉、上下界统计条。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, Signal
+from PySide6.QtCore import QSize, Qt, QPoint, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QCheckBox, QWidget,
 )
 
@@ -154,8 +154,100 @@ class MultiSelectCombo(QWidget):
         self._popup.show()
 
 
+class _CardGrid(QWidget):
+    """多行卡片网格：卡片按可用宽度自动换行，全部铺开显示。
+
+    整个可视化页放在纵向滚动容器里（像长页面一样上下滚动），卡片区自身
+    不再设置内部滚动条、也不再固定为一行高度：列数随宽度变化，高度随
+    行数增长，由外层页面统一滚动。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cards = self
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(8)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # 不把网格的最小宽度当作外层控件的下限：宽度变窄时卡片应重新换行
+        self.grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self._items: list[QWidget] = []
+        self._cols = 0
+        self._relayouting = False
+
+    def clear(self) -> None:
+        for card in self._items:
+            self.grid.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+        self._items = []
+        self._cols = 0
+        if self.height() != 0:
+            self.setFixedHeight(0)
+
+    def add(self, card: QWidget) -> None:
+        self._items.append(card)
+
+    def finish(self) -> None:
+        self._relayout()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        # 宽度不设下限：窄屏时通过减少每行列数换行，而不是把整页撑宽
+        return QSize(self._card_width(), self.height())
+
+    def _card_width(self) -> int:
+        widths = [c.minimumWidth() for c in self._items if c.minimumWidth() > 0]
+        return max(widths) if widths else 210
+
+    def _relayout(self) -> None:
+        if self._relayouting:
+            return
+        self._relayouting = True
+        try:
+            n = len(self._items)
+            vw = self.width()
+            spacing = self.grid.horizontalSpacing()
+            if vw > 0 and n:
+                cols = max(1, (vw + spacing) // (self._card_width() + spacing))
+                cols = min(cols, n)
+            else:
+                cols = 1
+            row_h = 0
+            for c in self._items:
+                c.ensurePolished()
+                row_h = max(row_h, c.sizeHint().height(), c.minimumSizeHint().height())
+            rows = (n + cols - 1) // cols if n else 0
+            v_space = self.grid.verticalSpacing()
+            h = rows * row_h + max(0, rows - 1) * v_space if n else 0
+            if cols != self._cols or self.grid.count() != n:
+                self._cols = cols
+                while self.grid.count():
+                    self.grid.takeAt(0)
+                for i, card in enumerate(self._items):
+                    self.grid.addWidget(card, i // cols, i % cols)
+                for c in range(max(cols, self.grid.columnCount())):
+                    self.grid.setColumnStretch(c, 1 if c < cols else 0)
+            if self.height() != h:
+                self.setFixedHeight(h)
+        finally:
+            self._relayouting = False
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._relayout()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._relayout)
+
+
 class HLineStatsBar(QWidget):
-    """区间统计卡片：每个信号一张卡，均值/超上界/低于下界分列，避免富文本错位。"""
+    """区间统计卡片：每个信号一张卡，均值/超上界/低于下界分列，避免富文本错位。
+
+    卡片按可用宽度自动换行、全部铺开显示；整页上下滚动，不再有内部滚动条。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -165,23 +257,13 @@ class HLineStatsBar(QWidget):
         self._range_label = QLabel(self)
         self._range_label.setTextFormat(Qt.TextFormat.PlainText)
         self._root.addWidget(self._range_label)
-        self._cards = QWidget(self)
-        self._grid = QGridLayout(self._cards)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(8)
-        self._grid.setVerticalSpacing(6)
-        self._root.addWidget(self._cards)
+        self._strip = _CardGrid(self)
+        self._root.addWidget(self._strip)
         self.clear_stats()
 
-    def _clear_grid(self) -> None:
-        while self._grid.count():
-            item = self._grid.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-
     def clear_stats(self):
-        self._clear_grid()
+        self._strip.clear()
+        self._strip.setToolTip("")
         self._range_label.clear()
         self.hide()
 
@@ -190,7 +272,7 @@ class HLineStatsBar(QWidget):
             self.clear_stats()
             return
         c = colors()
-        self._clear_grid()
+        self._strip.clear()
         range_text = (
             f"上界 {fmt_ms(upper)} ms　下界 {fmt_ms(lower)} ms"
             "　（仅用于可视化区间统计，不替代参数页异常阈值）"
@@ -200,10 +282,10 @@ class HLineStatsBar(QWidget):
         self._range_label.setText(range_text)
         self._range_label.setStyleSheet(f"color:{c['muted']};font-size:11px;")
 
-        cols = min(4, max(1, len(items)))
-        for i, it in enumerate(items):
-            card = QFrame(self._cards)
+        for it in items:
+            card = QFrame(self._strip.cards)
             card.setObjectName("statCard")
+            card.setMinimumWidth(210)
             card.setStyleSheet(
                 f"QFrame#statCard{{background:{c['card_bg']};"
                 f"border:1px solid {c['border']};border-radius:6px;}}"
@@ -229,9 +311,9 @@ class HLineStatsBar(QWidget):
             )
             metrics.setStyleSheet(f"color:{c['muted']};font-size:11px;")
             lay.addWidget(metrics)
-            self._grid.addWidget(card, i // cols, i % cols)
-        for col in range(cols):
-            self._grid.setColumnStretch(col, 1)
+            self._strip.add(card)
+        self._strip.setToolTip(f"共 {len(items)} 张统计卡；卡片多行铺开显示")
+        self._strip.finish()
         self.show()
 
 
@@ -239,7 +321,8 @@ class TotalTimeStats(QWidget):
     """换挡总时间卡片：按换挡类型汇总「时长(ms)」，每个类型一张卡。
 
     卡片显示类型名、事件数、总时间、平均时长；顶部给出合计。
-    与 HLineStatsBar 分开，避免把「整段时长」和「阶段耗时」混在一处统计。
+    与 HLineStatsBar 分开，避免把「整段时长」和「阶段耗时」混在一处统计；
+    卡片按宽度自动换行、全部铺开显示，整页上下滚动。
     """
 
     def __init__(self, parent=None):
@@ -250,23 +333,13 @@ class TotalTimeStats(QWidget):
         self._sum_label = QLabel(self)
         self._sum_label.setTextFormat(Qt.TextFormat.PlainText)
         self._root.addWidget(self._sum_label)
-        self._cards = QWidget(self)
-        self._grid = QGridLayout(self._cards)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(8)
-        self._grid.setVerticalSpacing(6)
-        self._root.addWidget(self._cards)
+        self._strip = _CardGrid(self)
+        self._root.addWidget(self._strip)
         self.clear_stats()
 
-    def _clear_grid(self) -> None:
-        while self._grid.count():
-            item = self._grid.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-
     def clear_stats(self):
-        self._clear_grid()
+        self._strip.clear()
+        self._strip.setToolTip("")
         self._sum_label.clear()
         self.hide()
 
@@ -276,10 +349,11 @@ class TotalTimeStats(QWidget):
             self.clear_stats()
             return
         c = colors()
-        self._clear_grid()
+        self._strip.clear()
         if has_total_column:
             self._sum_label.setText(
                 f"换挡总时间合计 {fmt_ms(grand_total)} ms　·　共 {grand_count} 次换挡"
+                f"　·　{len(items)} 种类型"
             )
             self._sum_label.setStyleSheet(f"color:{c['text']};font-size:11px;font-weight:600;")
         else:
@@ -288,10 +362,10 @@ class TotalTimeStats(QWidget):
             )
             self._sum_label.setStyleSheet(f"color:{c['muted']};font-size:11px;")
 
-        cols = min(4, max(1, len(items)))
-        for i, it in enumerate(items):
-            card = QFrame(self._cards)
+        for it in items:
+            card = QFrame(self._strip.cards)
             card.setObjectName("totalTimeCard")
+            card.setMinimumWidth(236)
             card.setStyleSheet(
                 f"QFrame#totalTimeCard{{background:{c['card_bg']};"
                 f"border:1px solid {c['border']};border-radius:6px;}}"
@@ -320,7 +394,9 @@ class TotalTimeStats(QWidget):
             )
             total.setStyleSheet(f"color:{c['muted']};font-size:11px;")
             lay.addWidget(total)
-            self._grid.addWidget(card, i // cols, i % cols)
-        for col in range(cols):
-            self._grid.setColumnStretch(col, 1)
+            self._strip.add(card)
+        self._strip.setToolTip(
+            f"共 {len(items)} 种换挡类型；卡片多行铺开显示，随页面上下滚动"
+        )
+        self._strip.finish()
         self.show()

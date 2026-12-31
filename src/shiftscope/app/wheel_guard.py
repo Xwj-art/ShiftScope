@@ -9,10 +9,13 @@ QComboBox 在未获得焦点时也会响应滚轮改变当前项；QAbstractSpin
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QTabBar
 
 _GUARD: "WheelValueGuard | None" = None
+_PAUSE_DEPTH = 0
 
 
 class WheelValueGuard(QObject):
@@ -36,3 +39,28 @@ def install_wheel_guard(app=None) -> "WheelValueGuard | None":
         _GUARD = WheelValueGuard(app)
         app.installEventFilter(_GUARD)
     return _GUARD
+
+
+@contextmanager
+def wheel_guard_paused():
+    """批量创建控件时暂时摘掉应用级滚轮过滤器，避免每个 Qt 内部事件都回调 Python。
+
+    只在当前线程同步创建/布局控件期间暂停（此时不会处理用户滚轮输入），
+    退出上下文立即恢复；支持嵌套。
+    """
+    global _PAUSE_DEPTH
+    app = QApplication.instance()
+    guard = _GUARD
+    active = app is not None and guard is not None and guard.parent() is app
+    if not active:
+        yield
+        return
+    if _PAUSE_DEPTH == 0:
+        app.removeEventFilter(guard)
+    _PAUSE_DEPTH += 1
+    try:
+        yield
+    finally:
+        _PAUSE_DEPTH -= 1
+        if _PAUSE_DEPTH == 0:
+            app.installEventFilter(guard)

@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import logging
+import time
+
 import numpy as np
 
 from shiftscope.core import (
@@ -31,6 +34,8 @@ from .assembler import (
 from .resolver import Resolver
 from .segmenter import semantic_segments
 from .stats import build_event_table, build_segment_table
+
+LOG = logging.getLogger(__name__)
 
 
 def _file_time_origins(bundle: DataBundle) -> dict[str, float]:
@@ -64,6 +69,9 @@ class DefaultEngine:
         config: EngineConfig,
         progress: ProgressCB | None = None,
     ) -> AnalysisResult:
+        assert isinstance(bundle, DataBundle), "analyze 需要 DataBundle"
+        assert isinstance(config, EngineConfig), "analyze 需要 EngineConfig"
+        t0 = time.perf_counter()
         config.validate()
         issues: list[ValidationIssue] = []
         resolver = Resolver(config, issues)
@@ -80,9 +88,12 @@ class DefaultEngine:
 
         all_events: list[ShiftEvent] = []
         all_segments = []
+        per_channel_counts: dict[str, int] = {}
         string_signals: set[str] = set()
         units = [(rec, ch) for rec in bundle.recordings for ch in config.channels]
         n_units = max(1, len(units))
+        LOG.info("分析开始: %d 个文件 × %d 个通道 = %d 个分析单元",
+                 len(bundle.recordings), len(config.channels), len(units))
 
         for i, (rec, ch) in enumerate(units):
             missing = _missing_signals(rec, ch)
@@ -96,7 +107,10 @@ class DefaultEngine:
                 continue  # 不中断其他通道/文件
 
             notify("分段", (i + 0.4) / n_units)
+            t_unit = time.perf_counter()
             series = _load_series(rec, ch)
+            LOG.info("分析取数: 文件=%s | 通道=%s | %d 个信号 %s | 耗时 %.2fs",
+                     rec.file, ch.name, len(series), sorted(series), time.perf_counter() - t_unit)
             empty = [n for n, s in series.items() if len(s) == 0]
             for n in empty:
                 issues.append(
@@ -154,43 +168,64 @@ class DefaultEngine:
                     vals = _batch_values_at(s, t0s)
                     for seg, v in zip(segs, vals):
                         seg.extra[oname] = v
-            events = assemble_events(rec.file, ch, config, resolver, issues, segs,
-                                     series, file_start, file_end)
-            finalize_events(events, segs, config, issues, file_start, file_end)
-            # 配置了状态信号却没有归属阶段 → 只是目标档请求变化，并非真实换挡；
-            # 这类事件没有阶段证据，窗口无法与分段统计对齐，直接剔除后重算邻居窗口。
-            if ch.state_signal and any(not ev.phases for ev in events):
-                kept = [ev for ev in events if ev.phases]
-                dropped = len(events) - len(kept)
-                issues.append(
-                    ValidationIssue(
-                        "NO_PHASE_EVENT", "INFO",
-                        f"剔除 {dropped} 个无阶段段的目标档变化（无换挡证据）",
-                        {"file": rec.file, "channel": ch.name, "count": dropped},
-                    )
+            has_current = bool(ch.current_gear_signal) and ch.current_gear_signal in series
+            if ch.state_signal and has_current:
+                # 配置了状态信号 + 当前档：按当前档位实际变化组装换挡事件
+                # （阶段证据只用于确定窗口；降扭/升扭纳入；无阶段证据的档位变化仍识别）。
+                from .shift_assembler import assemble_shift_events
+
+                events = assemble_shift_events(
+                    rec.file, ch, config, resolver, issues, segs,
+                    series, file_start, file_end,
                 )
-                events = kept
-            if ch.state_signal:
-                events = split_events_by_phase_gaps(events, config, resolver, series)
-                _assign_phases(events, segs, config, file_start, file_end)
-                _decorate_events(events, segs, config, [], file_start, file_end)
+            else:
+                events = assemble_events(rec.file, ch, config, resolver, issues, segs,
+                                         series, file_start, file_end)
+                finalize_events(events, segs, config, issues, file_start, file_end)
+                # 配置了状态信号但没有当前档信号可依据时，无阶段证据的目标档请求
+                # 只是猜测，不能算换挡事件；直接剔除后重算邻居窗口。
+                if ch.state_signal and any(not ev.phases for ev in events):
+                    kept = [ev for ev in events if ev.phases]
+                    dropped = len(events) - len(kept)
+                    issues.append(
+                        ValidationIssue(
+                            "NO_PHASE_EVENT", "INFO",
+                            f"无当前档信号可依据，剔除 {dropped} 个无阶段段的目标档请求变化（不成事件）",
+                            {"file": rec.file, "channel": ch.name, "count": dropped},
+                        )
+                    )
+                    events = kept
             # 数值范围异常（阶段时长异常已在 _decorate_events 中写入）
             # + 事件窗口内其他信号首值/末值（供换挡事件表附加列）
             endpoint_names = [n for n in dict.fromkeys(ch.other_signals) if n]
+            _check_value_ranges(events, ch, series)
             for ev in events:
-                _check_value_ranges([ev], ch, series)
                 for name in endpoint_names:
                     s = series.get(name)
                     if s is None or len(s) == 0:
                         continue
                     try:
-                        ev.signal_endpoints[name] = (s.value_at(ev.t0), s.value_at(ev.t1))
+                        # 边界覆盖检查：早于信号首采样的端点未知，用输出表占位 "/"，
+                        # 不拿 v[0] 编造数值；两端都未知时整列不写入该信号。
+                        v0 = s.value_at(ev.t0) if s.covered(ev.t0) else None
+                        v1 = s.value_at(ev.t1) if s.covered(ev.t1) else None
+                        if v0 is None and v1 is None:
+                            continue
+                        ev.signal_endpoints[name] = (
+                            v0 if v0 is not None else "/",
+                            v1 if v1 is not None else "/",
+                        )
                     except Exception:
                         continue
             notify("事件", (i + 0.8) / n_units)
+            # 原实现每条事件都全扫 all_events 统计通道内序号（O(E^2)）；
+            # 改为每通道递增计数器，O(E)。
+            ch_event_no = per_channel_counts.get(ch.name, 0)
             for ev in events:
-                ev.index = len([e for e in all_events if e.channel == ch.name]) + 1
+                ch_event_no += 1
+                ev.index = ch_event_no
                 all_events.append(ev)
+            per_channel_counts[ch.name] = ch_event_no
             all_segments.extend(segs)
 
         # 合并元信息（真实值码表等）供输出表使用
@@ -214,11 +249,18 @@ class DefaultEngine:
 
         notify("统计", 0.5)
         origins = _file_time_origins(bundle)
+        # 「文件」列用曲线窗口同款展示：序号（按加载/分析顺序）+ 文件名，不写绝对路径
+        file_labels = {
+            rec.file: f"{i + 1}. {_basename(rec.file)}"
+            for i, rec in enumerate(bundle.recordings)
+        }
         tables = [
-            build_segment_table(all_segments, config, metas, origins),
-            build_event_table(all_events, config, origins, metas),
+            build_segment_table(all_segments, config, metas, origins, file_labels),
+            build_event_table(all_events, config, origins, metas, file_labels),
         ]
         notify("统计", 1.0)
+        LOG.info("分析完成: %d 事件, %d 段, %d 问题, %.2fs",
+                 len(all_events), len(all_segments), len(issues), time.perf_counter() - t0)
         return AnalysisResult(
             events=all_events,
             segments=all_segments,
@@ -251,8 +293,8 @@ def _check_value_ranges(
             hi_idx = int(np.searchsorted(t, ev.t1, side="left"))
             vals = v[lo_idx:hi_idx]
             if vals.size == 0:
-                single = s.value_at(ev.t0)
-                vals = np.array([single])
+                # 窗口内没有采样（可能早于信号首采样）：不拿 value_at 向前外推兜底
+                continue
             try:
                 nums = vals.astype(np.float64)
             except (TypeError, ValueError):
@@ -267,13 +309,23 @@ def _check_value_ranges(
                     ev.abnormal.append(f"{sig} {above[0]:g} > max {hi:g}")
 
 
+def _basename(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def _missing_signals(rec: Recording, ch: ChannelConfig) -> list[str]:
     names = set(rec.signal_names())
     return [s for s in _channel_signals(ch) if s not in names]
 
 
 def _load_series(rec: Recording, ch: ChannelConfig) -> dict:
-    return {n: rec.get(n) for n in _channel_signals(ch)}
+    names = _channel_signals(ch)
+    try:
+        # 一次批量取数：BLF 惰性索引路径下同文件多报文单遍读帧
+        return rec.get_many(names)
+    except Exception:
+        # 批量失败时逐个回退，保留「单个信号缺失/失败不影响其余信号」的语义
+        return {n: rec.get(n) for n in names}
 
 
 def _time_span(series: dict) -> tuple[float, float]:

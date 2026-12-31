@@ -27,9 +27,13 @@ hiddenimports += [
 
 # pandas / numpy / openpyxl are covered by PyInstaller hooks, but pin them.
 hiddenimports += ["pandas", "numpy", "openpyxl", "openpyxl.styles", "openpyxl.utils"]
-# 可选 BLF C 扩展：已编译 .pyd 时由 PyInstaller 作为二进制收集，
-# 未编译则运行时自动回退 numpy 实现。
-hiddenimports += ["shiftscope.ingest._blf_fast_c", "shiftscope.ingest._asc_fast_c"]
+# PyArrow is the only CSV/ASCI parser (required at runtime); pin its CSV/compute
+# submodules because they are imported lazily inside ingest.text_source.
+hiddenimports += ["pyarrow", "pyarrow.csv", "pyarrow.compute", "pyarrow.lib"]
+# Rust 原生扩展（BLF/ASC 帧扫描 + CAN 信号批量解码）：
+# 若 src/shiftscope/ingest/_shiftscope_native.pyd 存在则由 PyInstaller 作为
+# 二进制收集；不存在时该 hiddenimport 被忽略，运行时自动回退纯 Python 实现。
+hiddenimports += ["shiftscope.ingest._shiftscope_native"]
 
 # Heavy, unused Qt modules -> exclude to keep the package small.
 excludes = [

@@ -13,6 +13,8 @@
 | `asc/ND02513_20261201_083339_277_002.asc.gz` | 大型 ASC（解压后 159MB，257 万帧） | 与 `EP35D4_KT5P_DFCV.dbc` 配套；真实时间回退案例 |
 | `mdf/261116...dat.gz` | MDF3 字符串枚举（解压后 62MB） | 40D 数据示例，配合 `run_dat_e2e.py` |
 
+| `ref/`（8.4MB，18 个文件） | 等价类参考数据：ASC 6 / MDF3 1 / CSV 11 | 由 `scripts/gen_equivalence_data.py` 按真实数据画像比例生成，供 `tests/test_equivalence_formats.py` 使用；细节见 `docs/真实数据等价类与问题判定.md` |
+
 ## 大文件为什么是 .gz
 
 GitHub 单文件硬上限 100MB，ND02513 ASC 原始文件 166MB，MSCFGSEQ MDF3 原始文件

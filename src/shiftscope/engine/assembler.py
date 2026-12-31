@@ -15,6 +15,7 @@ import numpy as np
 from shiftscope.core import (
     KIND_PHASE,
     PHASE_LABELS,
+    UNLABELLED,
     abnormal_key,
     ChannelConfig,
     EngineConfig,
@@ -30,6 +31,9 @@ from shiftscope.core import (
 from .resolver import Resolver
 
 _EPS = 1e-9
+
+#: 不是换挡阶段的标签：不进事件、不参与状态序列、不发 SHORT_PHASE
+_NON_PHASE_LABELS = {"其他", "空闲", UNLABELLED}
 
 
 def _phase_groups(segs: list[PhaseSegment], gap: float) -> list[list[PhaseSegment]]:
@@ -118,28 +122,51 @@ def assemble_events(
 
     events: list[ShiftEvent] = []
     prev_to: str | None = None
+    uncovered_noted: set[str] = set()
+
+    def note_uncovered(signal_name: str, t: float) -> None:
+        """档位信号尚未开始采样：不向前外推 v[0]，档位记未标注并记一次 INFO。"""
+        if signal_name not in uncovered_noted:
+            uncovered_noted.add(signal_name)
+            issues.append(
+                ValidationIssue(
+                    "GEAR_UNCOVERED", "INFO",
+                    f"事件起点 t={t:.3f}s 早于档位信号 {signal_name} 的首个采样，"
+                    "档位记为未标注（不向前外推）",
+                    {"file": file, "channel": ch.name, "signal": signal_name, "t": t},
+                )
+            )
+
     for k, s in enumerate(starts):
         next_start = starts[k + 1] if k + 1 < len(starts) else None
         cap = next_start if next_start is not None else file_end
 
         # ---- to / from ----
         to_ord: int | None = None
-        to_label = "未标注"
+        to_label = UNLABELLED
         for tc, oc, lc in changes:
             if tc <= s + _EPS:
                 to_ord, to_label = oc, lc
         if to_ord is None and target is not None:
-            tv = target.value_at(s)  # value_at 已返回归一值（数值或字符串）
-            to_ord = resolver.gear_ordinal(target.name, tv)
-            to_label = resolver.gear_label(target.name, tv)
+            if target.covered(s):
+                tv = target.value_at(s)  # value_at 已返回归一值（数值或字符串）
+                to_ord = resolver.gear_ordinal(target.name, tv)
+                to_label = resolver.gear_label(target.name, tv)
+            else:
+                note_uncovered(target.name, s)
 
         if current is not None:
-            cv = current.value_at(s)
-            from_ord = resolver.gear_ordinal(current.name, cv)
-            from_label = resolver.gear_label(current.name, cv)
+            if current.covered(s):
+                cv = current.value_at(s)
+                from_ord = resolver.gear_ordinal(current.name, cv)
+                from_label = resolver.gear_label(current.name, cv)
+            else:
+                from_ord = None
+                from_label = prev_to or UNLABELLED
+                note_uncovered(current.name, s)
         else:
             from_ord = None
-            from_label = prev_to or "未标注"
+            from_label = prev_to or UNLABELLED
 
         if to_ord is not None and from_ord is not None and to_ord == from_ord:
             issues.append(
@@ -215,11 +242,11 @@ def _assign_phases(
             (s for s in phase_segs if w0 - _EPS <= (s.t0 + s.t1) / 2.0 < w1 - _EPS),
             key=lambda s: (s.t0, s.t1),
         )
-        # 「其他」不是换挡阶段（例如换挡结束后长时间回到 0 的静置段），
+        # 「其他/空闲/未标注」不是换挡阶段（例如换挡结束后长时间回到 0 的静置段），
         # 不参与事件时间口径，也不进入状态序列。
-        ev.phases = [s for s in assigned if s.label != PHASE_LABELS[-1]]
+        ev.phases = [s for s in assigned if s.label not in _NON_PHASE_LABELS]
         if ev.phases:
-            # 事件窗口严格取归属阶段的首尾：降扭起点 → 进档终点。
+            # 事件窗口严格取归属阶段的首尾（含降扭/升扭；通用规则链口径）。
             ev.t0 = min(s.t0 for s in ev.phases)
             ev.t1 = max(s.t1 for s in ev.phases)
             ev.done = True
@@ -234,7 +261,10 @@ def _decorate_events(
     file_end: float,
 ) -> None:
     """失败/重复/异常/校验；issues 可传空列表以便重算时忽略重复告警。"""
-    phase_segs = [s for s in segs if s.kind == KIND_PHASE]
+    phase_segs = [
+        s for s in segs
+        if s.kind == KIND_PHASE and s.label not in _NON_PHASE_LABELS
+    ]
     ch_map = {c.name: c for c in cfg.channels}
     for ev in events:
         ev.failed = False
@@ -278,7 +308,22 @@ def _decorate_events(
         if pair_ok and ch_cfg is not None:
             sig_thresholds = ch_cfg.abnormal_signal_thresholds
             ch_thresholds = ch_cfg.abnormal_thresholds_ms
+
+            def _threshold(signal: str | None, label: str) -> float | None:
+                """阈值优先级：信号|含义 细粒度 → 通道级含义 → 通用 max_phase_ms 兜底。"""
+                thr = None
+                if signal:
+                    thr = sig_thresholds.get(abnormal_key(signal, label))
+                if thr is None:
+                    thr = ch_thresholds.get(label)
+                if thr is None and cfg.max_phase_ms and cfg.max_phase_ms > 0:
+                    # max_phase_ms 作为未单独配置阈值时的阶段超时上限
+                    thr = float(cfg.max_phase_ms)
+                return thr
+
             for label, axis in cfg.phase_columns():
+                if label in _NON_PHASE_LABELS:
+                    continue
                 group = [s for s in ev.phases if s.label == label and s.axis == axis]
                 if not group:
                     continue
@@ -288,8 +333,7 @@ def _decorate_events(
                     if seg.source_signal:
                         by_signal.setdefault(seg.source_signal, []).append(seg)
                 for signal, segs in by_signal.items():
-                    key = abnormal_key(signal, label)
-                    thr = sig_thresholds.get(key, ch_thresholds.get(label))
+                    thr = _threshold(signal, label)
                     if thr is None:
                         continue
                     total = sum(
@@ -302,20 +346,26 @@ def _decorate_events(
                         )
                 # 没有源信号的段（合成数据）仍按通道级口径汇总
                 if any(not s.source_signal for s in group):
-                    thr = ch_thresholds.get(label)
+                    thr = _threshold(None, label)
                     total = ev.phase_total_ms(label, axis)
                     if thr is not None and total is not None and total > thr:
                         ev.abnormal.append(f"{axis}{label} {total:.1f}ms > {thr:g}ms")
+        if not ev.done:
+            ev.abnormal.append("未完成")
 
         # 校验
-        if ev.total_ms < cfg.min_shift_ms:
+        # 无阶段证据且窗口宽度为 0 的“瞬时档位切换”（如 1档↔倒档 同帧直接翻转）：
+        # 0ms 是缺少换挡过程记录的结果而非异常短换挡，不报 SHORT_EVENT
+        instant = not ev.phases and ev.t1 - ev.t0 <= 1e-9
+        if ev.total_ms < cfg.min_shift_ms and not instant:
             issues.append(
                 ValidationIssue("SHORT_EVENT", "WARN",
                                 f"事件时长 {ev.total_ms:.1f}ms < {cfg.min_shift_ms:g}ms",
                                 {"file": ev.file, "channel": ev.channel, "t0": ev.t0})
             )
         phase_sum = sum(s.duration_ms for s in ev.phases)
-        if abs(phase_sum - ev.total_ms) > 30.0:
+        # 无阶段证据的档位事件（按当前档变化识别）阶段和天然为 0，不做失配告警
+        if ev.phases and abs(phase_sum - ev.total_ms) > 30.0:
             issues.append(
                 ValidationIssue("PHASE_SUM_MISMATCH", "WARN",
                                 f"阶段和 {phase_sum:.1f}ms 与事件时长 {ev.total_ms:.1f}ms 不符",
@@ -386,9 +436,10 @@ def split_events_by_phase_gaps(
                 if ch is not None:
                     cur_series = series.get(ch.current_gear_signal) if ch.current_gear_signal else None
                     tgt_series = series.get(ch.target_gear_signal) if ch.target_gear_signal else None
-                    if cur_series is not None:
+                    # 拆出的新事件起点早于档位信号首采样时保持原标签，不向前外推 v[0]
+                    if cur_series is not None and cur_series.covered(t):
                         from_label = resolver.gear_label(cur_series.name, cur_series.value_at(t))
-                    if tgt_series is not None:
+                    if tgt_series is not None and tgt_series.covered(t):
                         to_label = resolver.gear_label(tgt_series.name, tgt_series.value_at(t))
                 new_ev = ShiftEvent(
                     index=ev.index, channel=ev.channel, file=ev.file,

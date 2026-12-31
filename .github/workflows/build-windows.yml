@@ -26,9 +26,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Build optional C extensions (BLF/ASC fast path)
+      - name: Set up Rust (native extension: BLF/ASC scan + signal decode)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust native extension (BLF/ASC fast path + CAN decode)
         continue-on-error: true
-        run: python build_blf_ext.py
+        run: python build_native.py
 
       - name: Build with PyInstaller (onefile, single exe)
         run: |

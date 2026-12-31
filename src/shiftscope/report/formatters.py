@@ -45,6 +45,9 @@ def format_cell(value: object) -> str | int | float:
 def display_width(text: object) -> int:
     """估算文本显示宽度：中文等宽字符按 2 计，其余按 1 计。"""
     s = str(text)
+    # 纯 ASCII 直接取长度，避免逐字符 Python 循环（大表列宽扫描的热路径）
+    if s.isascii():
+        return len(s)
     width = 0
     for ch in s:
         # 东亚宽字符（中文/全角）占 2 个半角宽度

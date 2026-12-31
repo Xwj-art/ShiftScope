@@ -126,42 +126,29 @@ pyinstaller --clean --noconfirm ShiftScope.spec
 - 缓存失败静默回退到正常解析，不影响功能。
 - **分发提示**：缓存目录不在项目目录，随用户账户隔离；卸载软件时若想清理，删除该 cache 目录即可。
 
-### BLF 解析 C 扩展（冷加载提速，2026-12-22 新增）
-- `src/shiftscope/ingest/_blf_fast_c.c` 用 C 一次性扫描容器内全部 LOBJ 对象，
-  零拷贝产出 numpy 数组；zlib 解压仍交 Python 标准库，因此 **不引入额外 DLL**。
-- 实测（88.7 万帧、13MB BLF）：
-  - BLF 解析：0.76s → **0.21s**（约 3.6x）
-  - 端到端 open_can（DBC 已就绪）：0.83s → **0.23s**
-  - 与 numpy 实现逐字段全量一致（fid/timestamp/data/length，887481 帧零差异）
-- 另做两项冷加载优化：
-  1. BLF 快速路径不再 `import can`（原会连带导入 asammdf，约 0.7s）。
-  2. 界面显示后后台线程预加载 cantools/can，把依赖导入移出「点加载」关键时刻。
-- **Windows 编译**：`build_windows.bat` 会自动执行 `python build_blf_ext.py`。
-  需安装 Visual Studio Build Tools 并勾选「使用 C++ 的桌面开发」。
-  也可手动编译：
-  ```powershell
-  python -m pip install setuptools
-  python build_blf_ext.py
-  ```
-- **编译失败不影响使用**：`blf_fast.py` 自动回退原有 numpy 向量化实现，
-  只是冷加载慢一些。PyInstaller 两个 spec 都已加入 `_blf_fast_c`
-  hiddenimport，编译出的 `.pyd` 会随包分发。
-- 清理产物：`python build_blf_ext.py --clean`。
+### Rust 原生扩展（BLF/ASC 帧扫描 + CAN 信号批量解码，2026-12-30 起）
 
-### ASC 解析 C 扩展 + DBC 单次解析（2026-12-22 再优化）
-- `src/shiftscope/ingest/_asc_fast_c.c` 按固定列格式批量解析 CANoe ASC，
-  产出与 BLF 相同的四个 numpy 数组。实测 159MB / 257 万帧：
-  - 帧解析：14.9s → **1.8s**（8x），与 python-can 全量零差异（含 ErrorFrame 占位）
-  - 端到端 open_can：20.2s → **7.9s**；UI 点击加载：17.95s → **9.22s**
-  - 剩余瓶颈：向量化去重解码 ~2.6s、202 信号排序 ~1.9s、cantools 解码 21.9 万唯一帧 ~1.9s
-- **DBC 一次加载会话只解析一次**：`open_many` 主进程预解析 DBC，通过
-  `ProcessPoolExecutor(initializer)` 注入各子进程；签名匹配的共享映射直接复用，
-  不再每子进程重复 import cantools（0.66s）+ 解析 DBC。已验证：3 文件并行加载
-  主进程 `cantools.load_file` 仅调用 1 次；签名不匹配时正确拒绝共享。
-- 支持格式共 5 种（按文件头识别）：MF4/MDF3（.mf4/.mdf/.dat）、BLF、ASC、
-  ASCI、CSV。ASCII 文本类走 pandas C 引擎；MF4 惰性加载。
-- 构建脚本 `build_blf_ext.py` 同时编译 BLF 与 ASC 两个扩展；两个 spec 均已
-  加入 `_asc_fast_c` hiddenimport。C 扩展缺失时自动回退 python-can，功能完整。
+原 BLF/ASC 两个 C 扩展（`_blf_fast_c.c` / `_asc_fast_c.c`）已统一用 Rust + PyO3
+重写为一个 crate：`native/`（模块名 `_shiftscope_native`），并新增 CAN 信号批量
+解码内核。项目只需 Python + Rust 两套工具链，不再维护 C 扩展。
+
+- **构建**：`python build_native.py`（等价 `cargo build --release` 并复制
+  `native/target/release/_shiftscope_native.dll` →
+  `src/shiftscope/ingest/_shiftscope_native.pyd`）；`--clean` 清理产物。
+  需安装 Rust（<https://rustup.rs>），Windows 还需 MSVC Build Tools（或 GNU 工具链）。
+- **打包**：`build_windows.bat` 在检测到 `cargo` 时自动构建；CI 用
+  `dtolnay/rust-toolchain@stable`。两个 spec 均已把 `shiftscope.ingest._shiftscope_native`
+  写入 hiddenimports，产物 `.pyd` 随包分发。
+- **缺失不影响使用**：`blf_fast.py` / `asc_fast.py` / `can_source.py` 在扩展缺失
+  或异常时自动回退纯 Python/numpy/cantools，结果一致。
+- **三层能力**：
+  1. `blf_parse`：一次性扫描容器内全部 LOBJ，产出 fids/timestamps/data/lengths；
+  2. `asc_parse`：按固定列格式批量解析 CANoe ASC（调用前仍先做 FD/远程帧/dec 进制预检）；
+  3. `decode_signal`：按 DBC 信号描述（位偏移/位长/字节序/有符号/浮点/scale/offset）
+     批量解出一列 float64，截断帧越界记 NaN；复用报文（multiplexed）仍走 cantools。
+     实测 842 信号全量解码由 ~30s（cantools 逐帧）降到秒级，与 cantools 逐值比对零差异。
+- 一致性测试：`tests/test_native_extension.py`（BLF/ASC/解码三类对拍）、
+  `tests/test_new_features.py::test_asc_native_extension_matches_python_can`。
 
 ### 加载期冗余数据清除（2026-12-22）
 对加载管线逐段 profile 后，清掉两类「处理后用不到」的中间数据：

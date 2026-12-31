@@ -7,7 +7,9 @@ asammdf 通道可能重名：重名时在 catalog 名后加 "#组号" 后缀并�
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 
 import numpy as np
 
@@ -15,15 +17,25 @@ from ..core.errors import ShiftScopeError
 from ..core.models import DataBundle, Recording, SignalMeta, SignalSeries
 from .text_source import _dedupe_keep_last
 
+LOG = logging.getLogger(__name__)
+
 
 def _iter_channel_entries(mdf) -> list[tuple[str, str, int, int]]:
     """枚举 (catalog名, 通道名, 组号, 通道索引)，跳过主时间通道。
 
     重名通道（多组出现同名）按 "#组号" 加后缀区分。
+    MDF3 的 ``\\XCP:1`` 通道常在 channels_db 同时注册带后缀与去后缀别名：
+    仅保留一个（优先去后缀名），并过滤 ``$`` 开头的元数据通道，
+    避免在信号树里出现 378 条重复行。
     """
     masters = getattr(mdf, "masters_db", {}) or {}
+    channels_db = mdf.channels_db
     entries: list[tuple[str, str, int, int]] = []
-    for name, occurrences in mdf.channels_db.items():
+    for name, occurrences in channels_db.items():
+        if name.startswith("$"):
+            continue
+        if name.endswith("\\XCP:1") and name[:-6] in channels_db:
+            continue
         # 只保留数据通道；主时间通道（每组的 master）不进 catalog
         occurrences = tuple(
             (group, index)
@@ -82,13 +94,28 @@ def _channel_value_codes(mdf, group: int, index: int) -> tuple[tuple[str, float]
 
 
 def _group_time_spans(mdf, groups: set[int]) -> dict[int, tuple[int, float, float]]:
-    """每个 group 只读一次 master，得到该组所有通道共享的样本数/时间范围。"""
+    """每个 group 只读组头 cycles_nr + master 首尾两个采样，不把整组读入内存。
+
+    过去调用 ``mdf.get_master(group)`` 会把 83,206 cycles 的时间轴全部读入
+    并常驻，打开一次真实 65MB 文件 rss +66MB；这里用 record_offset/record_count
+    只读首尾时间戳（实测 <1ms），样本数直接取 channel_group.cycles_nr。
+    """
     spans: dict[int, tuple[int, float, float]] = {}
     for group in groups:
         try:
-            t = np.asarray(mdf.get_master(group), dtype=np.float64)
-            if t.size:
-                spans[group] = (int(t.size), float(t[0]), float(t[-1]))
+            cg = mdf.groups[group].channel_group
+            count = int(cg.cycles_nr)
+            if count <= 0:
+                continue
+            t0 = np.asarray(mdf.get_master(group, record_count=1), dtype=np.float64)
+            t1 = np.asarray(
+                mdf.get_master(group, record_offset=count - 1, record_count=1),
+                dtype=np.float64,
+            )
+            if t0.size and t1.size:
+                spans[group] = (count, float(t0[0]), float(t1[-1]))
+            else:
+                spans[group] = (count, 0.0, 0.0)
         except Exception:
             continue
     return spans
@@ -102,11 +129,14 @@ def open_mdf(path: str) -> DataBundle:
     """
     import asammdf
 
+    t0 = time.perf_counter()
     abspath = os.path.abspath(path)
     try:
         mdf = asammdf.MDF(abspath)
     except Exception as exc:
+        LOG.exception("打开 MDF 失败: %s", abspath)
         raise ShiftScopeError(f"MF4 打开失败 {abspath}: {exc}") from exc
+    t_parse = time.perf_counter()
 
     entries = _iter_channel_entries(mdf)
     entry_map = {disp: (name, group, index) for disp, name, group, index in entries}
@@ -147,4 +177,9 @@ def open_mdf(path: str) -> DataBundle:
         catalog=catalog,
         loader=_loader,
     )
+    LOG.info("打开 MDF: %s | 解析 %.2fs + 目录 %d 信号 %.2fs | 合计 %.2fs",
+             abspath, t_parse - t0, len(catalog), time.perf_counter() - t_parse,
+             time.perf_counter() - t0)
+    if not catalog:
+        LOG.warning("MDF 目录为空（没有可用通道）: %s", abspath)
     return DataBundle([recording])

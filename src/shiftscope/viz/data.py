@@ -31,6 +31,19 @@ COL_PALETTE = list(SERIES_PALETTE)
 DEFAULT_UPPER = 350.0
 DEFAULT_LOWER = 50.0
 
+# 「总时间」作为可选绘图序列使用的伪列键：不落在事件 values 里，
+# 统一由 event_value() 取 Event.total_ms，独立于阶段耗时列。
+TOTAL_KEY = "__total_ms__"
+TOTAL_LABEL = "总时间"
+TOTAL_COLOR = "#475569"
+
+
+def event_value(e: "Event", key: str) -> float | None:
+    """取事件在某数据列（含「总时间」伪列）上的值。"""
+    if key == TOTAL_KEY:
+        return e.total_ms
+    return e.values.get(key)
+
 
 def num(v) -> float | None:
     """按前端 Number(v) 的语义解析数值；空值、'/'、非数值返回 None。"""
@@ -271,7 +284,7 @@ def visible_events(events: list[Event], types: list[ShiftType]) -> list[Event]:
 def plottable_events(events: list[Event], columns: list[Column]) -> list[Event]:
     return [
         e for e in events
-        if any(e.values.get(c.key) is not None for c in columns)
+        if any(event_value(e, c.key) is not None for c in columns)
     ]
 
 
@@ -282,7 +295,7 @@ def interval_stats(
     for c in columns:
         total, cnt, above, below = 0.0, 0, 0, 0
         for e in events:
-            v = e.values.get(c.key)
+            v = event_value(e, c.key)
             if v is None:
                 continue
             if v > upper:

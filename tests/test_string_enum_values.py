@@ -256,3 +256,124 @@ def test_csv_ffill_and_ascii_type_rows(tmp_path):
     assert list(rec2.get("A").t) == [0.0, 1.0]
     assert list(rec2.get("A").v) == [1.0, 2.0]
     assert list(rec2.get("State").v) == ["X", "Y"]
+
+
+def test_csv_late_start_signal_does_not_drop_other_signals(tmp_path):
+    """列首缺失（信号晚开始）不再整行丢弃：各信号从自己首个有效采样开始。"""
+    from shiftscope.ingest.text_source import open_text
+
+    path = tmp_path / "late.csv"
+    path.write_text(
+        "time,A,State,B\n"
+        "0,1,,10\n"
+        "1,2,,\n"       # B 为空 → ffill 沿用 10
+        "2,3,X,30\n"
+        "3,4,,40\n",
+        encoding="utf-8",
+    )
+    rec = open_text(str(path), "csv").recordings[0]
+    # A 从 t=0 开始，不含缺失值、不因 State 晚开始而丢行
+    assert list(rec.get("A").t) == [0.0, 1.0, 2.0, 3.0]
+    assert list(rec.get("A").v) == [1.0, 2.0, 3.0, 4.0]
+    # State 第 3 行才开始有值，从 t=2 起
+    st = rec.get("State")
+    assert list(st.t) == [2.0, 3.0]
+    assert list(st.v) == ["X", "X"]
+    # B 第 2 行为空（ffill 自 10），第 3 行为 30
+    assert list(rec.get("B").v) == [10.0, 10.0, 30.0, 40.0]
+    # catalog 元信息按各信号自己的采样计算
+    meta_state = next(m for m in rec.catalog if m.name == "State")
+    assert meta_state.sample_count == 2
+    assert meta_state.t_min == 2.0 and meta_state.t_max == 3.0
+
+
+def test_csv_all_empty_column_does_not_empty_file(tmp_path):
+    """整列全空的信号只让该信号为空，不影响其他信号。"""
+    from shiftscope.ingest.text_source import open_text
+
+    path = tmp_path / "empty_col.csv"
+    path.write_text(
+        "time,A,Empty\n"
+        "0,1,\n"
+        "1,2,-\n"
+        "2,3,nan\n",
+        encoding="utf-8",
+    )
+    rec = open_text(str(path), "csv").recordings[0]
+    assert list(rec.get("A").t) == [0.0, 1.0, 2.0]
+    assert list(rec.get("A").v) == [1.0, 2.0, 3.0]
+    assert len(rec.get("Empty")) == 0
+    meta_empty = next(m for m in rec.catalog if m.name == "Empty")
+    assert meta_empty.sample_count == 0
+
+
+def test_csv_mixed_numeric_string_enum_column(tmp_path):
+    """数值列混入非数值异常标记时按缺失用 ffill 覆盖，不崩也不把整列变 object。"""
+    from shiftscope.ingest.text_source import open_text
+
+    path = tmp_path / "mixed.csv"
+    path.write_text(
+        "time,Gear,Mode\n"
+        "0,1,On\n"
+        "1,2,Off\n"
+        "2,Err,On\n"
+        "3,,Off\n"
+        "4,3,On\n",
+        encoding="utf-8",
+    )
+    rec = open_text(str(path), "csv").recordings[0]
+    gear = rec.get("Gear")
+    assert gear.v.dtype == np.float64
+    assert list(gear.v) == [1.0, 2.0, 2.0, 2.0, 3.0]
+    meta = next(m for m in rec.catalog if m.name == "Gear")
+    assert meta.observed_values == (1.0, 2.0, 3.0)
+    # 纯字符串枚举列不受影响（非数值但整列无数字 → 保留为字符串枚举）
+    assert list(rec.get("Mode").v) == ["On", "Off", "On", "Off", "On"]
+
+
+def test_csv_mixed_leading_abnormal_starts_at_first_number(tmp_path):
+    """混合列开头就是异常标记：无前值可 ffill，从首个有效数值开始。"""
+    from shiftscope.ingest.text_source import open_text
+
+    path = tmp_path / "mixed_lead.csv"
+    path.write_text(
+        "time,A,Gear\n"
+        "0,10,Err\n"
+        "1,20,1\n"
+        "2,30,2\n",
+        encoding="utf-8",
+    )
+    rec = open_text(str(path), "csv").recordings[0]
+    gear = rec.get("Gear")
+    assert list(gear.t) == [1.0, 2.0]
+    assert list(gear.v) == [1.0, 2.0]
+    # 其他信号不受影响
+    assert list(rec.get("A").t) == [0.0, 1.0, 2.0]
+
+
+def test_observed_mixed_object_array_lazy_fallback():
+    """observed() 默认按同质列走 np.unique，混合 object 数组抛出后兜底聚合。"""
+    from shiftscope.ingest.values import observed
+
+    arr = np.array([1.0, "D", 2.0, "D", 1.0], dtype=object)
+    vals, _cont, counts = observed(arr)
+    assert vals == (1.0, 2.0, "D")
+    assert dict(counts) == {1.0: 2, 2.0: 1, "D": 2}
+
+
+def test_csv_string_enum_with_stray_number_stays_string(tmp_path):
+    """字符串枚举列偶发一个数字（多数是字符串）不应被当成数值列刷掉枚举值。"""
+    from shiftscope.ingest.text_source import open_text
+
+    path = tmp_path / "enum_stray.csv"
+    path.write_text(
+        "time,State\n"
+        "0,On\n"
+        "1,Off\n"
+        "2,1\n"
+        "3,On\n",
+        encoding="utf-8",
+    )
+    rec = open_text(str(path), "csv").recordings[0]
+    state = rec.get("State")
+    assert list(state.v) == ["On", "Off", "1", "On"]

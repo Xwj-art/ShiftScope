@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -29,6 +30,10 @@ from shiftscope.core import AnalysisResult, StatTable
 
 from .controls import HLineStatsBar, MultiSelectCombo, TotalTimeStats
 from .data import (
+    TOTAL_COLOR,
+    TOTAL_KEY,
+    TOTAL_LABEL,
+    Column,
     ShiftWorkbook,
     interval_stats,
     parse_sheet,
@@ -55,12 +60,33 @@ class VizPanel(QWidget):
         )
         self._build_ui()
 
+    #: 散点图在整页里的固定高度（卡片铺开后页面变长，由外层滚动查看）
+    PLOT_HEIGHT = 400
+
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        # 整个可视化页像长页面一样上下滚动：卡片全部铺开，不再用内部滚动条
+        # 把统计区压成一行/一屏；散点图保持固定高度，位于卡片下方。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setStyleSheet(
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollArea>QWidget>QWidget{background:transparent;}"
+        )
+        content = QWidget()
+        content.setObjectName("vizContent")
+        content.setStyleSheet("QWidget#vizContent{background:transparent;}")
+        self._content = content
+        root = QVBoxLayout(content)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
-        bar = QFrame(self)
+        bar = QFrame(content)
         bar.setObjectName("vizBar")
         self._bar = bar
         lay = QVBoxLayout(bar)
@@ -93,7 +119,7 @@ class VizPanel(QWidget):
         self.col_combo = MultiSelectCombo("时间列", bar)
         self.shift_combo = MultiSelectCombo("换挡类型", bar)
         self.total_chk = QCheckBox("总时间", bar)
-        self.total_chk.setToolTip("按换挡类型汇总整次换挡的「时长(ms)」")
+        self.total_chk.setToolTip("整次换挡的「时长(ms)」：按类型汇总卡片，并作为独立序列画进散点图")
         filt.addWidget(self.col_combo)
         filt.addWidget(self.shift_combo)
         filt.addWidget(self.total_chk)
@@ -110,8 +136,8 @@ class VizPanel(QWidget):
         lay.addWidget(self._threshold_note)
         root.addWidget(bar)
 
-        self.plot = ScatterPlot(self)
-        self.plot.setMinimumHeight(360)
+        self.plot = ScatterPlot(content)
+        self.plot.setFixedHeight(self.PLOT_HEIGHT)
         self.plot.empty_text = "运行分析后自动显示；也可打开 xlsx"
         self.reset_btn.clicked.connect(self.plot.reset_zoom)
         self.plot.statusChanged.connect(self.status.setText)
@@ -119,12 +145,15 @@ class VizPanel(QWidget):
         self.col_combo.changed.connect(self._apply)
         self.shift_combo.changed.connect(self._apply)
         self.total_chk.toggled.connect(self._on_total_toggled)
-        root.addWidget(self.plot, 1)
+        root.addWidget(self.plot)
         self._hint_label = QLabel(
             "点击并左右拖动竖线读数 · 拖动横线划分区间 · 滚轮以鼠标为中心缩放",
-            self,
+            content,
         )
         root.addWidget(self._hint_label)
+        root.addStretch(1)
+        self._scroll.setWidget(content)
+        outer.addWidget(self._scroll)
         self._apply_theme()
 
     def _apply_theme(self) -> None:
@@ -243,26 +272,32 @@ class VizPanel(QWidget):
         sd = self._sheet_data
         cols = [c for c in sd.columns if c.key in self.col_combo.checked_values()]
         types = [t for t in sd.shift_types if t.value in self.shift_combo.checked_values()]
-        rows = plottable_events(visible_events(sd.events, types), cols)
-        # 总时间统计独立于散点图时间列：勾选「总时间」时只统计「时长(ms)」列，
-        # 不要求勾选任何绘图时间列，因此不显示误导性的「未选择时间列」。
-        total_only = self.total_chk.isChecked()
-        if not cols and sd.columns and not total_only:
-            self.plot.empty_text = "未选择时间列 · 请在「时间列」下拉框中勾选"
-        elif not types and sd.shift_types:
+        total_on = self.total_chk.isChecked()
+        has_total = any(e.total_ms is not None for e in sd.events)
+        # 勾选「总时间」后，整次换挡「时长(ms)」作为一条独立序列进入散点图
+        # 与上下界统计：不勾选任何阶段时间列也能看到总时间图。
+        plot_cols = list(cols)
+        if total_on and has_total:
+            plot_cols.append(Column(TOTAL_KEY, TOTAL_LABEL, TOTAL_COLOR, True))
+        rows = plottable_events(visible_events(sd.events, types), plot_cols)
+        if not types and sd.shift_types:
             self.plot.empty_text = "未选择换挡类型 · 请在「换挡类型」下拉框中勾选"
-        elif total_only and not cols:
-            self.plot.empty_text = "总时间统计见上方卡片 · 勾选「时间列」可看散点图"
+        elif not plot_cols:
+            if total_on and not has_total and sd.columns:
+                self.plot.empty_text = "当前表无「时长(ms)」列，无法显示总时间 · 可勾选「时间列」"
+            elif sd.columns:
+                self.plot.empty_text = "未选择时间列 · 请在「时间列」下拉框中勾选（或勾选「总时间」）"
+            else:
+                self.plot.empty_text = "没有可显示的数据"
         else:
             self.plot.empty_text = "没有可显示的数据"
-        self.plot.update_data(rows, cols, types, self._gear_colors)
+        self.plot.update_data(rows, plot_cols, types, self._gear_colors)
         self._update_stats()
         self._update_total_stats()
 
     def _on_total_toggled(self) -> None:
-        """切换总时间：同步统计卡片与画布提示（总时间不依赖绘图时间列）。"""
+        """切换总时间：同时更新总时间图序列、统计卡片与区间统计。"""
         self._apply()
-        self._update_total_stats()
 
     def _update_total_stats(self) -> None:
         """按当前勾选的换挡类型汇总整次换挡的「时长(ms)」。"""

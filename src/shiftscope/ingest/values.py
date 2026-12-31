@@ -44,14 +44,12 @@ _CONTINUOUS_MIN_UNIQUE = 8
 #: 无名称提示时，唯一值占比超过此值且数量足够 → 连续（高频量化连续量）
 _CONTINUOUS_RATIO = 0.02
 _CONTINUOUS_RATIO_MIN_UNIQUE = 32
-#: 连续整数小集合（如 0~7 的档位码）视为离散的上限
-_DISCRETE_INT_SPAN = 32
 
 
 def _looks_continuous(
-    uniq_values: list[float], total: int, name: str, unit: str,
+    uniq_values: np.ndarray, total: int, name: str, unit: str,
 ) -> bool:
-    """判定数值信号是否为连续量。
+    """判定数值信号是否为连续量（uniq_values 为 np.unique 返回的升序数值数组）。
 
     判据按优先级（离散优先，避免状态信号误判）：
     1. 唯一值 > MAX_OBSERVED_VALUES → 连续（目录爆炸保护）；
@@ -62,7 +60,7 @@ def _looks_continuous(
        或唯一值占比 ≥ 2% 且唯一值 ≥ 32 → 连续（高频量化连续量）；
     5. 其余（小整数集合：档位/状态码/布尔）→ 离散。
     """
-    uniq_count = len(uniq_values)
+    uniq_count = int(uniq_values.size)
     if uniq_count > MAX_OBSERVED_VALUES:
         return True
 
@@ -78,8 +76,9 @@ def _looks_continuous(
     if hinted and uniq_count >= _CONTINUOUS_MIN_UNIQUE:
         return True
 
-    # 数值特征：非整数值说明是物理量（电压/温度/压力等带小数）
-    non_integer = any(float(v) != int(float(v)) for v in uniq_values)
+    # 数值特征：非整数值说明是物理量（电压/温度/压力等带小数）；向量化判断
+    finite = uniq_values[np.isfinite(uniq_values)]
+    non_integer = bool(np.any(finite != np.floor(finite)))
     if non_integer and uniq_count >= _CONTINUOUS_MIN_UNIQUE:
         return True
     if (
@@ -104,38 +103,54 @@ def observed(
     if arr.size == 0:
         return (), False, ()
 
-    # 先用 numpy 向量化求唯一值与计数（避免对百万样本做 Python 循环）。
-    # 数值：round 到 6 位；字符串/bytes：按原始字节去重后再 norm_value。
+    # 数值：np.unique 已返回升序去重值，直接取前 MAX_OBSERVED_VALUES 项。
+    # 不再把所有唯一值（可能上百万个）构造成 Python 列表再排序——大 CSV 实测该步
+    # 曾是 open_text 的最大热点，而目录最多只展示 200 项。
     is_numeric = np.issubdtype(arr.dtype, np.number) and not np.issubdtype(
         arr.dtype, np.bool_
     )
     if is_numeric:
-        uniq, counts = np.unique(np.round(arr.astype(np.float64), 6), return_counts=True)
-        pairs = [(float(u), int(c)) for u, c in zip(uniq, counts)]
-        pairs.sort(key=lambda p: p[0])
-    else:
+        uniq, counts = np.unique(
+            np.round(arr.astype(np.float64), 6), return_counts=True
+        )
+        is_continuous = _looks_continuous(uniq, arr.size, name, unit)
+        n = min(int(uniq.size), MAX_OBSERVED_VALUES)
+        return (
+            tuple(float(u) for u in uniq[:n]),
+            is_continuous,
+            tuple((float(u), int(c)) for u, c in zip(uniq[:n], counts[:n])),
+        )
+
+    # 字符串/混合枚举：归一后可能合并（如 b'x' 与 'x'），用 dict 聚合。
+    # 懒判定：默认按可比较的同质列走 np.unique 快路径；只有 object 数组里
+    # 数值与字符串混排、排序比较抛 TypeError 时才回退逐样本聚合（不预先全扫探测）。
+    agg: dict[tuple[str, Value], list] = {}
+    try:
         uniq, counts = np.unique(arr, return_counts=True)
-        # 归一后可能合并（如 b'x' 与 'x'），用 dict 聚合
-        agg: dict[tuple[str, Value], list] = {}
+    except (TypeError, ValueError):
+        uniq = None
+    if uniq is None:
+        for sample in arr:
+            nv = norm_value(sample)
+            k = value_key(nv)
+            bucket = agg.get(k)
+            if bucket is None:
+                agg[k] = [nv, 1]
+            else:
+                bucket[1] += 1
+    else:
         for u, c in zip(uniq, counts):
             nv = norm_value(u)
             k = value_key(nv)
-            if k not in agg:
-                agg[k] = [nv, 0]
-            agg[k][1] += int(c)
-        pairs = [(v, n) for v, n in agg.values()]
-        pairs.sort(key=lambda p: (0, p[0]) if isinstance(p[0], float) else (1, str(p[0])))
-
-    is_continuous = (
-        _looks_continuous([v for v, _ in pairs], arr.size, name, unit)
-        if is_numeric else False
-    )
+            bucket = agg.get(k)
+            if bucket is None:
+                agg[k] = [nv, int(c)]
+            else:
+                bucket[1] += int(c)
+    pairs = [(v, n) for v, n in agg.values()]
+    pairs.sort(key=lambda p: (0, p[0]) if isinstance(p[0], float) else (1, str(p[0])))
     head = pairs[:MAX_OBSERVED_VALUES]
-    return (
-        tuple(v for v, _ in head),
-        is_continuous,
-        tuple((v, c) for v, c in head),
-    )
+    return tuple(v for v, _ in head), False, tuple((v, c) for v, c in head)
 
 
 def meta_kwargs(v_arr, *, name: str = "", unit: str = "") -> dict:

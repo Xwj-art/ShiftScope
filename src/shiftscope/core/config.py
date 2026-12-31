@@ -90,8 +90,8 @@ class EngineConfig:
     event_gap_s: float = 0.5        # 阶段段分组间隔 / 起点合并窗口 / 空闲收尾判据
     glitch_ms: float = 5.0          # 毛刺段丢弃阈值
     min_shift_ms: float = 30.0      # 过短事件提示
-    min_phase_ms: float = 20.0      # 过短阶段提示
-    max_phase_ms: float = 800.0     # 异常判定与汇总过滤上限
+    min_phase_ms: float = 8.0       # 过短阶段提示
+    max_phase_ms: float = 800.0     # 阶段超时兜底阈值（未单独配置 信号|含义 / 通道级阈值时使用；0 关闭）
     gap_threshold_s: float = 2.0    # 采样间隔超此值 → 时间缺口
     abnormal_gear_pairs: list[tuple[str, str]] = field(default_factory=list)  # 空=全部切换
 

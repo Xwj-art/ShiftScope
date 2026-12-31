@@ -38,20 +38,17 @@ from .models import (
     SignalSeries,
     merge_signal_metas,
 )
-from .protocols import AnalysisEngine, DataSourcePlugin, Exporter, ProgressCB
+from .protocols import ProgressCB
 from .values import Value, format_value, norm_value, value_key
 
 __all__ = [
     "ALL_KINDS",
-    "AnalysisEngine",
     "AnalysisResult",
     "ChannelConfig",
     "ConfigError",
     "DataBundle",
-    "DataSourcePlugin",
     "EngineConfig",
     "EngineError",
-    "Exporter",
     "ExportError",
     "FormatNotRecognizedError",
     "KIND_GEAR",
